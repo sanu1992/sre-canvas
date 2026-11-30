@@ -3,6 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import { BookOpen, Terminal as TermIcon, Wrench } from 'lucide-react';
 import type { IncidentState } from '../engine/validator';
 import { getPlaybookForKind } from '../engine/componentPlaybooks';
+import { askOllama } from '../engine/ollamaClient';
 import {
   createInitialOsState,
   executeOsCommand,
@@ -16,6 +17,7 @@ interface Props {
   nodeId: string;
   nodeLabel: string;
   nodeKind: string;
+  ollamaModel?: string;
   incident: IncidentState;
   onResolveIncident: () => void;
   onClose: () => void;
@@ -25,14 +27,15 @@ export function MicroTerminal({
   nodeId,
   nodeLabel,
   nodeKind,
+  ollamaModel = 'qwen3-vl-16k',
   incident,
   onResolveIncident,
   onClose,
 }: Props) {
-  const [subTab, setSubTab] = useState<'guide' | 'cli'>('guide');
+  const [subTab, setSubTab] = useState<'guide' | 'cli'>('cli');
   const termContainerRef = useRef<HTMLDivElement | null>(null);
   const termInstanceRef = useRef<Terminal | null>(null);
-
+  const [ollamaModel, setOllamaModel] = useState<string>('qwen3:4b');
   const playbook = getPlaybookForKind(nodeKind);
   const serviceName = incident.scenario.serviceName;
 
@@ -61,17 +64,44 @@ export function MicroTerminal({
 
   const prompt = `\r\n\x1b[32mroot@${nodeId}\x1b[0m:~# `;
 
+  const runCommand = async (rawCmd: string, term: Terminal) => {
+    const cleanCmd = rawCmd.trim();
+    if (!cleanCmd) {
+      term.write(prompt);
+      return;
+    }
+
+    const { output, nextState, justResolved } = executeOsCommand(osStateRef.current, cleanCmd);
+    const isNotFound = output.length === 1 && output[0].includes('command not found');
+
+    if (!isNotFound) {
+      output.forEach((line) => term.writeln(line));
+      setOsState(nextState);
+      if (justResolved) onResolveIncident();
+      term.write(prompt);
+      return;
+    }
+
+    // Dynamic fallback: let local Qwen emulate realistic CLI output for any node/tool
+    term.writeln(`\x1b[90m[emulating via ${ollamaModel}...]\x1b[0m`);
+    const m = getOsMetrics(osStateRef.current);
+    const aiPrompt = `You are a Linux & distributed systems terminal emulator on host "${nodeId}" (${nodeLabel}, role: ${nodeKind}).
+Current state: activeFault=${osStateRef.current.activeFault}, CPU=${m.cpuPct}%, Mem=${m.memPct}%, Disk=${m.diskPct}%, Service=${serviceName}.
+The SRE just ran: \`${cleanCmd}\`
+Return ONLY the raw, realistic terminal stdout/stderr for this command (no markdown fences, no explanations, max 18 lines).`;
+
+    const aiReply = await askOllama(aiPrompt, ollamaModel);
+    aiReply.split('\n').forEach((line) => term.writeln(line.replace(/\r/g, '')));
+    term.write(prompt);
+  };
+
   const runAndSwitchToCli = (cmd: string) => {
     setSubTab('cli');
     setTimeout(() => {
       if (!termInstanceRef.current) return;
       termInstanceRef.current.writeln(cmd);
-      const { output, nextState, justResolved } = executeOsCommand(osStateRef.current, cmd);
-      output.forEach((line) => termInstanceRef.current?.writeln(line));
-      setOsState(nextState);
-      if (justResolved) onResolveIncident();
-      termInstanceRef.current.write(prompt);
-    }, 30);
+      void runCommand(cmd, termInstanceRef.current);
+    }, 50);
   };
 
   useEffect(() => {
@@ -89,28 +119,47 @@ export function MicroTerminal({
     termInstanceRef.current = term;
 
     term.writeln(`\x1b[36m${playbook.roleTitle} — ${nodeLabel}\x1b[0m`);
-    term.writeln(`Type \x1b[33mhelp\x1b[0m for domain + OS commands.`);
+    term.writeln(`Type \x1b[33mhelp\x1b[0m or run any real ${nodeKind} / Linux / K8s command.`);
     term.write(prompt);
 
     let buffer = '';
 
     term.onData((data) => {
-      if (data === '\r') {
-        term.writeln('');
-        const { output, nextState, justResolved } = executeOsCommand(osStateRef.current, buffer);
-        output.forEach((line) => term.writeln(line));
-        setOsState(nextState);
-        if (justResolved) onResolveIncident();
+      // Ctrl+C cancels current line cleanly
+      if (data === '\u0003') {
         buffer = '';
-        term.write(prompt);
-      } else if (data === '\u007F') {
+        term.write('^C' + prompt);
+        return;
+      }
+
+      // Enter executes command
+      if (data === '\r' || data === '\n') {
+        term.writeln('');
+        const cmdToRun = buffer;
+        buffer = '';
+        void runCommand(cmdToRun, term);
+        return;
+      }
+
+      // Backspace
+      if (data === '\u007F' || data === '\b') {
         if (buffer.length > 0) {
           buffer = buffer.slice(0, -1);
           term.write('\b \b');
         }
-      } else {
-        buffer += data;
-        term.write(data);
+        return;
+      }
+
+      // Ignore arrow keys / ANSI escape sequences so they never corrupt buffer
+      if (data.startsWith('\x1b')) {
+        return;
+      }
+
+      // Only accept printable ASCII characters (handles typing & pasting cleanly)
+      const printable = data.replace(/[^\x20-\x7e]/g, '');
+      if (printable) {
+        buffer += printable;
+        term.write(printable);
       }
     });
 
@@ -118,7 +167,7 @@ export function MicroTerminal({
       term.dispose();
       termInstanceRef.current = null;
     };
-  }, [subTab, nodeId, nodeLabel, playbook.roleTitle, onResolveIncident]);
+  }, [subTab, nodeId, nodeLabel, nodeKind, ollamaModel, playbook.roleTitle]);
 
   const triggerChaos = (fault: ChaosFault) => {
     setOsState((prev) => injectOsFault(prev, fault));
@@ -166,7 +215,6 @@ export function MicroTerminal({
         </div>
       </div>
 
-      {/* Live Telemetry & Chaos Controls */}
       <div style={{ padding: '10px 14px', fontSize: 11, fontFamily: 'monospace', borderBottom: '1px solid var(--border-subtle)' }}>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 6 }}>
           <div style={pillStyle(m.cpuPct > 80)}>CPU: {m.cpuPct}%</div>

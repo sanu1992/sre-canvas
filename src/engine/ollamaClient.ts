@@ -14,10 +14,7 @@ export async function queryLocalAi(
     const base = config.langflowBaseUrl || 'http://127.0.0.1:7860';
     const flowId = config.langflowFlowId?.trim();
     if (!flowId) {
-      return [
-        'Langflow mode selected, but no Langflow Flow ID is entered.',
-        'Switch provider to "Ollama" (default) or enter your Langflow Flow ID from http://127.0.0.1:7860.',
-      ].join('\n');
+      return 'Langflow mode selected, but no Flow ID is configured.';
     }
 
     try {
@@ -31,7 +28,8 @@ export async function queryLocalAi(
         }),
       });
       if (!res.ok) {
-        throw new Error(`Langflow HTTP ${res.status} (${res.statusText})`);
+        const errBody = await res.text();
+        throw new Error(`Langflow HTTP ${res.status}: ${errBody}`);
       }
       const data = await res.json();
       const text =
@@ -40,11 +38,7 @@ export async function queryLocalAi(
         JSON.stringify(data, null, 2);
       return String(text).trim() || 'Langflow returned an empty response.';
     } catch (err) {
-      return [
-        `Could not reach local Langflow at ${base} (flow: ${flowId}).`,
-        `Error: ${String(err)}`,
-        'Tip: Switch AI mode to "Ollama" if Langflow isn’t running.',
-      ].join('\n');
+      return `Langflow error: ${String(err)}`;
     }
   }
 
@@ -57,24 +51,31 @@ export async function queryLocalAi(
         model: config.model || 'qwen3-vl-16k',
         prompt,
         stream: false,
+        options: {
+          num_ctx: 2048,
+          num_predict: 300,
+        },
       }),
     });
 
     if (!res.ok) {
-      throw new Error(`Ollama HTTP ${res.status} (${res.statusText})`);
+      let detail = res.statusText;
+      try {
+        const errJson = (await res.json()) as { error?: string };
+        if (errJson.error) detail = errJson.error;
+      } catch {
+        // ignore JSON parse error
+      }
+      throw new Error(`Ollama HTTP ${res.status}: ${detail}`);
     }
 
     const data = (await res.json()) as { response?: string };
     return data.response?.trim() || 'Ollama returned an empty response.';
   } catch (err) {
     return [
-      `Could not reach local Ollama at ${baseUrl} (model: ${config.model}).`,
-      `Error: ${String(err)}`,
-      '',
-      'Fix:',
-      '1. Make sure Ollama is running locally (`ollama serve` or system tray).',
-      '2. Check that the model name matches `ollama list`.',
-      '3. If opening from a hosted URL, set OLLAMA_ORIGINS="*" and restart Ollama.',
+      `Local Ollama error (${baseUrl}, model: ${config.model}):`,
+      `${String(err)}`,
+      'Tip: Check `ollama list` and `ollama ps` in PowerShell, or try a smaller model in the top bar.',
     ].join('\n');
   }
 }

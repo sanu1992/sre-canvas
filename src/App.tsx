@@ -118,11 +118,12 @@ function SreNode({ id, data }: { id: string; data: SreNodeData }) {
   const cat = getCategory(data.kind);
   const isCli = CLI_KINDS.has(data.kind);
   const m = data.metrics;
-  const stateCls = data.faulty || m?.disconnected
-    ? 'critical-fault'
-    : data.healthy
-      ? 'healthy-node'
-      : '';
+  const stateCls =
+    data.faulty || m?.disconnected
+      ? 'critical-fault'
+      : data.healthy
+        ? 'healthy-node'
+        : '';
 
   return (
     <div className={`sre-node cat-${cat} ${stateCls}`} style={{ position: 'relative' }}>
@@ -152,7 +153,16 @@ function SreNode({ id, data }: { id: string; data: SreNodeData }) {
         <CategoryIcon cat={cat} />
         <span style={{ fontWeight: 700, fontSize: 13 }}>{data.label}</span>
         {m?.disconnected && (
-          <span style={{ fontSize: 9, fontWeight: 800, padding: '1px 5px', borderRadius: 4, background: '#ef4444', color: '#fff' }}>
+          <span
+            style={{
+              fontSize: 9,
+              fontWeight: 800,
+              padding: '1px 5px',
+              borderRadius: 4,
+              background: '#ef4444',
+              color: '#fff',
+            }}
+          >
             WIRE CUT
           </span>
         )}
@@ -415,13 +425,11 @@ export default function App() {
     [incident, scenarioId, stressMultiplier, setNodes, setEdges]
   );
 
-  // Immediately recalculate when wires or stress level change
   useEffect(() => {
     runSimStep(nodes, edges);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [edges.length, stressMultiplier]);
 
-  // Periodic 1000ms simulation heartbeat
   useEffect(() => {
     const interval = setInterval(() => {
       runSimStep(nodes, edges);
@@ -614,7 +622,6 @@ export default function App() {
             <span>p99: <strong style={{ color: systemP99 > 500 ? '#ef4444' : 'var(--text-primary)' }}>{systemP99}ms</strong></span>
           </div>
 
-          {/* Traffic Stress Multiplier */}
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <Flame size={13} color={stressMultiplier > 1 ? '#f59e0b' : 'var(--text-muted)'} />
             <select
@@ -851,6 +858,7 @@ export default function App() {
                 nodeId={selectedNode.id}
                 nodeLabel={String(selectedNode.data.label)}
                 nodeKind={String(selectedNode.data.kind)}
+                ollamaModel={ollamaModel}
                 incident={incident}
                 onResolveIncident={resolveIncident}
                 onClose={() => setSelectedNode(null)}
