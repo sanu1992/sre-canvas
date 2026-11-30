@@ -394,7 +394,7 @@ body {
   border-color: var(--border-strong);
 }
 
-.sre-node.cat-network { border-left-color: var(--accent-cyan); }
+.sre-node.cat-logging { border-left-color: #f43f5e; }
 .sre-node.cat-compute { border-left-color: var(--accent-blue); }
 .sre-node.cat-data { border-left-color: var(--accent-purple); }
 .sre-node.cat-cicd { border-left-color: var(--accent-amber); }
@@ -610,4 +610,74 @@ body {
 .obs-table td {
   padding: 6px 4px;
   border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+}
+
+/* =========================================================
+   GLOBAL CENTRALIZED LOG STREAM DRAWER
+   ========================================================= */
+.global-log-drawer {
+  position: absolute;
+  bottom: 0;
+  left: 255px;
+  right: 0;
+  height: 250px;
+  background: var(--bg-drawer);
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.35);
+  z-index: 25;
+}
+
+.global-log-header {
+  padding: 8px 14px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.global-log-body {
+  flex: 1;
+  padding: 8px 12px;
+  overflow-y: auto;
+  font-family: 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  background: var(--bg-input);
+}
+
+.global-log-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  line-height: 1.45;
+}
+
+.log-col-time {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.log-col-level {
+  font-weight: 800;
+  font-size: 9px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  flex-shrink: 0;
+}
+
+.log-col-service {
+  color: var(--accent-cyan);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.log-col-msg {
+  color: var(--text-primary);
+  word-break: break-all;
 }

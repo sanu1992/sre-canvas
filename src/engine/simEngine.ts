@@ -10,13 +10,15 @@ export interface NodeLiveMetrics {
   connPoolMax?: number;
   cacheHitPct?: number;
   queueLag?: number;
+  logIngestMBps?: number;
+  bufferUsedPct?: number;
 }
 
 export interface EdgeLiveMetrics {
   rps: number;
   p99LatencyMs: number;
   errorRatePct: number;
-  protocol: 'HTTP/2' | 'gRPC' | 'TCP' | 'Kafka' | 'WS' | 'UDP' | 'RESP';
+  protocol: 'HTTP/2' | 'gRPC' | 'TCP' | 'Kafka' | 'WS' | 'UDP' | 'RESP' | 'syslog';
   activeVerbs: string;
 }
 
@@ -28,6 +30,15 @@ export interface ScenarioTopology {
   summary: string;
   nodes: Node[];
   edges: Edge[];
+}
+
+export interface CentralizedLogEntry {
+  id: string;
+  timestamp: string;
+  serviceId: string;
+  serviceLabel: string;
+  level: 'INFO' | 'WARN' | 'ERROR';
+  message: string;
 }
 
 export const TOPOLOGIES: Record<string, ScenarioTopology> = {
@@ -227,9 +238,169 @@ export const TOPOLOGIES: Record<string, ScenarioTopology> = {
       { id: 'ce8', source: 'parser-svc', target: 'url-frontier', type: 'sreEdge', animated: true },
     ],
   },
+
+  logging_pipeline: {
+    id: 'logging_pipeline',
+    name: 'Centralized Logging & Observability Pipeline',
+    category: 'Hyperscale Streaming Ingestion',
+    defaultRps: 180000,
+    summary: 'DaemonSet log shippers, Kafka partition buffering, parallel consumer parsing, ClickHouse columnar indexing, and S3 Glacier tiering.',
+    nodes: [
+      { id: 'k8s-nodes', type: 'sreNode', position: { x: 30, y: 170 }, data: { label: 'App Fleet / Pod Nodes', sub: '5,000 Containers stdout/stderr', kind: 'k8s_pod' } },
+      { id: 'fluentbit', type: 'sreNode', position: { x: 280, y: 170 }, data: { label: 'Fluentbit / Vector Daemon', sub: 'Tail /var/log/pods • Chunk buffers', kind: 'log_shipper' } },
+      { id: 'kafka-logs', type: 'sreNode', position: { x: 540, y: 170 }, data: { label: 'Kafka (raw-logs topic)', sub: '64 Partitions • LZ4 compression', kind: 'queue' } },
+      { id: 'logstash-workers', type: 'sreNode', position: { x: 800, y: 70 }, data: { label: 'Logstash / Vector Enriched', sub: 'Grok, GeoIP, PII Masking', kind: 'app' } },
+      { id: 'clickhouse-idx', type: 'sreNode', position: { x: 1060, y: 70 }, data: { label: 'ClickHouse / ES Shards', sub: 'Hot SSD Storage (Click CLI)', kind: 'log_indexer' } },
+      { id: 's3-cold-logs', type: 'sreNode', position: { x: 1060, y: 280 }, data: { label: 'Object Storage (S3 / GCS)', sub: 'Cold Tier Parquet (365d retention)', kind: 'storage' } },
+      { id: 'grafana-explore', type: 'sreNode', position: { x: 1320, y: 70 }, data: { label: 'Grafana & Alertmanager', sub: 'Loki / LogQL / PromQL Dashboard', kind: 'gateway' } },
+    ],
+    edges: [
+      { id: 'le1', source: 'k8s-nodes', target: 'fluentbit', type: 'sreEdge', animated: true },
+      { id: 'le2', source: 'fluentbit', target: 'kafka-logs', type: 'sreEdge', animated: true },
+      { id: 'le3', source: 'kafka-logs', target: 'logstash-workers', type: 'sreEdge', animated: true },
+      { id: 'le4', source: 'logstash-workers', target: 'clickhouse-idx', type: 'sreEdge', animated: true },
+      { id: 'le5', source: 'logstash-workers', target: 's3-cold-logs', type: 'sreEdge', animated: true },
+      { id: 'le6', source: 'clickhouse-idx', target: 'grafana-explore', type: 'sreEdge', animated: true },
+    ],
+  },
+
+  uber_dispatch: {
+    id: 'uber_dispatch',
+    name: 'Uber / Ride-Hailing Real-Time Dispatch Engine',
+    category: 'High-Frequency Spatial Telematics',
+    defaultRps: 92000,
+    summary: 'Driver GPS stream, H3/S2 spatial indexing, Quadtree dynamic pricing, Redis Geo Cluster, and CockroachDB trip ledger.',
+    nodes: [
+      { id: 'riders-app', type: 'sreNode', position: { x: 30, y: 70 }, data: { label: 'Riders Mobile App', sub: 'Ride request & fare quote', kind: 'customer' } },
+      { id: 'drivers-gps', type: 'sreNode', position: { x: 30, y: 280 }, data: { label: 'Driver Fleet GPS Stream', sub: '4s ping interval (UDP / WS)', kind: 'customer' } },
+      { id: 'edge-gw', type: 'sreNode', position: { x: 280, y: 170 }, data: { label: 'Edge Envoy Gateway', sub: 'TLS 1.3 & Rate Limiter', kind: 'gateway' } },
+      { id: 'kafka-gps', type: 'sreNode', position: { x: 530, y: 280 }, data: { label: 'Kafka (driver.location)', sub: '128 Partitions • Key: Geohash7', kind: 'queue' } },
+      { id: 'h3-spatial', type: 'sreNode', position: { x: 790, y: 280 }, data: { label: 'H3 Spatial Indexer', sub: 'Uber H3 Hexagonal Grid (Res 8)', kind: 'app' } },
+      { id: 'redis-geo', type: 'sreNode', position: { x: 1040, y: 280 }, data: { label: 'Redis Geo Cluster', sub: 'GEORADIUS lookup < 2ms', kind: 'cache' } },
+      { id: 'dispatch-matcher', type: 'sreNode', position: { x: 790, y: 70 }, data: { label: 'Dispatch Match Engine', sub: 'Bipartite graph optimization', kind: 'app' } },
+      { id: 'trip-db', type: 'sreNode', position: { x: 1040, y: 70 }, data: { label: 'CockroachDB (Trips)', sub: 'ACID Geo-Partitioned Shards', kind: 'db' } },
+    ],
+    edges: [
+      { id: 'ue1', source: 'riders-app', target: 'edge-gw', type: 'sreEdge', animated: true },
+      { id: 'ue2', source: 'drivers-gps', target: 'edge-gw', type: 'sreEdge', animated: true },
+      { id: 'ue3', source: 'edge-gw', target: 'kafka-gps', type: 'sreEdge', animated: true },
+      { id: 'ue4', source: 'edge-gw', target: 'dispatch-matcher', type: 'sreEdge', animated: true },
+      { id: 'ue5', source: 'kafka-gps', target: 'h3-spatial', type: 'sreEdge', animated: true },
+      { id: 'ue6', source: 'h3-spatial', target: 'redis-geo', type: 'sreEdge', animated: true },
+      { id: 'ue7', source: 'dispatch-matcher', target: 'redis-geo', type: 'sreEdge', animated: true },
+      { id: 'ue8', source: 'dispatch-matcher', target: 'trip-db', type: 'sreEdge', animated: true },
+    ],
+  },
+
+  food_delivery: {
+    id: 'food_delivery',
+    name: 'Food Delivery Real-Time Order & Logistics (DoorDash/Swiggy)',
+    category: '3-Sided Marketplace Orchestration',
+    defaultRps: 48000,
+    summary: 'Rider, Restaurant Kitchen & Customer coordination, ML prep-time estimator, Kafka order topic, and Redis Cart.',
+    nodes: [
+      { id: 'eaters', type: 'sreNode', position: { x: 30, y: 50 }, data: { label: 'Hungry Customers', sub: 'Browsing restaurants & menus', kind: 'customer' } },
+      { id: 'restaurants', type: 'sreNode', position: { x: 30, y: 190 }, data: { label: 'Restaurant Kitchen POS', sub: 'Tablet Order Accept / Prep', kind: 'customer' } },
+      { id: 'couriers', type: 'sreNode', position: { x: 30, y: 330 }, data: { label: 'Delivery Couriers', sub: 'Batched pickup routing', kind: 'customer' } },
+      { id: 'food-alb', type: 'sreNode', position: { x: 280, y: 190 }, data: { label: 'App Load Balancer', sub: 'HTTP/2 & WebSocket ingress', kind: 'lb' } },
+      { id: 'order-orch', type: 'sreNode', position: { x: 540, y: 80 }, data: { label: 'Order State Machine', sub: 'Saga Coordinator (Golang)', kind: 'app' } },
+      { id: 'kitchen-dispatcher', type: 'sreNode', position: { x: 540, y: 280 }, data: { label: 'Kitchen & Courier Matcher', sub: 'Dynamic assignment optimizer', kind: 'app' } },
+      { id: 'eta-ml-engine', type: 'sreNode', position: { x: 800, y: 190 }, data: { label: 'ETA Prediction (ML)', sub: 'Prep + Traffic travel inference', kind: 'app' } },
+      { id: 'kafka-orders', type: 'sreNode', position: { x: 800, y: 80 }, data: { label: 'Kafka (order.lifecycle)', sub: 'Compacted event stream', kind: 'queue' } },
+      { id: 'redis-live-orders', type: 'sreNode', position: { x: 1060, y: 80 }, data: { label: 'Redis Active Orders', sub: 'Sub-second real-time tracking', kind: 'cache' } },
+      { id: 'orders-db', type: 'sreNode', position: { x: 1060, y: 280 }, data: { label: 'Postgres (Order History)', sub: 'Read Replicas • Multi-AZ', kind: 'db' } },
+    ],
+    edges: [
+      { id: 'fe1', source: 'eaters', target: 'food-alb', type: 'sreEdge', animated: true },
+      { id: 'fe2', source: 'restaurants', target: 'food-alb', type: 'sreEdge', animated: true },
+      { id: 'fe3', source: 'couriers', target: 'food-alb', type: 'sreEdge', animated: true },
+      { id: 'fe4', source: 'food-alb', target: 'order-orch', type: 'sreEdge', animated: true },
+      { id: 'fe5', source: 'food-alb', target: 'kitchen-dispatcher', type: 'sreEdge', animated: true },
+      { id: 'fe6', source: 'order-orch', target: 'kafka-orders', type: 'sreEdge', animated: true },
+      { id: 'fe7', source: 'kitchen-dispatcher', target: 'eta-ml-engine', type: 'sreEdge', animated: true },
+      { id: 'fe8', source: 'kitchen-dispatcher', target: 'kafka-orders', type: 'sreEdge', animated: true },
+      { id: 'fe9', source: 'order-orch', target: 'redis-live-orders', type: 'sreEdge', animated: true },
+      { id: 'fe10', source: 'order-orch', target: 'orders-db', type: 'sreEdge', animated: true },
+    ],
+  },
 };
 
-// Cascading Distributed Simulation Tick
+export function generateCentralizedLogs(
+  nodes: Node[],
+  activeFault: string,
+  faultyNodeId: string | null
+): CentralizedLogEntry[] {
+  const logs: CentralizedLogEntry[] = [];
+  const timestamp = new Date().toTimeString().split(' ')[0];
+
+  nodes.forEach((n) => {
+    const isFaulty = n.id === faultyNodeId && activeFault !== 'NONE';
+    const label = String(n.data.label);
+
+    if (isFaulty) {
+      if (activeFault === 'GEO_HOTSPOT') {
+        logs.push({
+          id: `${n.id}-${Date.now()}-1`,
+          timestamp,
+          serviceId: n.id,
+          serviceLabel: label,
+          level: 'ERROR',
+          message: `Spatial partition lock contention on H3 index 882681a339fffff; 420 req queued`,
+        });
+      } else if (activeFault === 'LOG_BACKPRESSURE') {
+        logs.push({
+          id: `${n.id}-${Date.now()}-2`,
+          timestamp,
+          serviceId: n.id,
+          serviceLabel: label,
+          level: 'ERROR',
+          message: `Disk write queue full on ClickHouse node; write latency 3400ms (buffer saturated)`,
+        });
+      } else if (activeFault === 'DB_POOL') {
+        logs.push({
+          id: `${n.id}-${Date.now()}-3`,
+          timestamp,
+          serviceId: n.id,
+          serviceLabel: label,
+          level: 'ERROR',
+          message: `ConnectionPoolExhausted: 99/100 connections active, checkout latency p99=2850ms`,
+        });
+      } else if (activeFault === 'FD_EXHAUSTION') {
+        logs.push({
+          id: `${n.id}-${Date.now()}-4`,
+          timestamp,
+          serviceId: n.id,
+          serviceLabel: label,
+          level: 'ERROR',
+          message: `accept4(3) failed: EMFILE Too many open files (limit: 1024)`,
+        });
+      } else {
+        logs.push({
+          id: `${n.id}-${Date.now()}-5`,
+          timestamp,
+          serviceId: n.id,
+          serviceLabel: label,
+          level: 'WARN',
+          message: `High latency detected: p99 exceeded 1500ms threshold`,
+        });
+      }
+    } else {
+      if (Math.random() < 0.25) {
+        logs.push({
+          id: `${n.id}-${Date.now()}`,
+          timestamp,
+          serviceId: n.id,
+          serviceLabel: label,
+          level: 'INFO',
+          message: `Processed batch successfully; 0 errors; health check 200 OK`,
+        });
+      }
+    }
+  });
+
+  return logs;
+}
+
 export function tickSimulation(
   nodes: Node[],
   edges: Edge[],
@@ -248,7 +419,6 @@ export function tickSimulation(
   const isDegraded = Boolean(faultyNodeId && activeFault !== 'NONE');
   const jitter = (Math.random() - 0.5) * 0.08;
 
-  // 1. Compute node telemetry with cascading math
   for (const n of nodes) {
     const isTarget = n.id === faultyNodeId && isDegraded;
     let rps = Math.round(baseRps * (0.8 + Math.random() * 0.4));
@@ -260,6 +430,32 @@ export function tickSimulation(
     const connPoolMax = 100;
     let cacheHitPct = 94;
     let queueLag = 12;
+    let logIngestMBps = Math.round(baseRps / 1200);
+    let bufferUsedPct = 14;
+
+    if (activeFault === 'GEO_HOTSPOT' && isTarget) {
+      p99 = 2950;
+      errRate = 41.5;
+      cpu = 94;
+    }
+
+    if (n.data.kind === 'log_shipper') {
+      bufferUsedPct = isTarget || activeFault === 'LOG_BACKPRESSURE' ? 98 : 18;
+      if (bufferUsedPct > 90) {
+        p99 = 2400;
+        errRate = 38.5;
+        cpu = 88;
+      }
+    }
+
+    if (n.data.kind === 'log_indexer') {
+      logIngestMBps = isTarget || activeFault === 'LOG_BACKPRESSURE' ? 12 : 280;
+      if (isTarget || activeFault === 'LOG_BACKPRESSURE') {
+        p99 = 3900;
+        cpu = 99;
+        errRate = 44.0;
+      }
+    }
 
     if (n.data.kind === 'cache') {
       cacheHitPct = isTarget ? 2.1 : 94.8;
@@ -281,10 +477,10 @@ export function tickSimulation(
     }
 
     if (n.data.kind === 'queue') {
-      queueLag = isTarget ? 48200 : 18;
-      if (isTarget) {
-        p99 = 940;
-        errRate = 18.2;
+      queueLag = isTarget || activeFault === 'LOG_BACKPRESSURE' ? 184000 : 18;
+      if (isTarget || activeFault === 'LOG_BACKPRESSURE') {
+        p99 = 1450;
+        errRate = 22.0;
       }
     }
 
@@ -315,16 +511,10 @@ export function tickSimulation(
       }
     }
 
-    // Cascading upstream effect
     if (activeFault === 'DB_POOL' && (n.data.kind === 'app' || n.data.kind === 'gateway')) {
       p99 = Math.max(p99, 1850);
       errRate = Math.max(errRate, 26.4);
       cpu = Math.min(100, cpu + 35);
-    }
-
-    if (activeFault === 'FD_EXHAUSTION' && n.id === 'url-frontier') {
-      queueLag = 145000; // Backpressure on Frontier when fetcher pool is choked
-      p99 = 1200;
     }
 
     nodeMetrics[n.id] = {
@@ -337,10 +527,11 @@ export function tickSimulation(
       connPoolMax,
       cacheHitPct,
       queueLag,
+      logIngestMBps,
+      bufferUsedPct,
     };
   }
 
-  // 2. Compute live edge throughput and protocols
   for (const e of edges) {
     const srcMetrics = nodeMetrics[e.source];
     const tgtMetrics = nodeMetrics[e.target];
@@ -354,24 +545,30 @@ export function tickSimulation(
     const tgtNode = nodes.find((n) => n.id === e.target);
     const tgtKind = tgtNode?.data.kind;
 
-    if (tgtKind === 'db') {
+    if (e.source === 'k8s-nodes' || e.target === 'fluentbit') {
+      proto = 'syslog';
+      verbs = 'Unix Socket /var/log/pods';
+    } else if (tgtKind === 'log_indexer') {
       proto = 'TCP';
-      verbs = 'SQL / Bigtable Mutation';
+      verbs = 'ClickHouse Native / Bulk JSON';
+    } else if (tgtKind === 'db') {
+      proto = 'TCP';
+      verbs = 'SQL / Mutation';
     } else if (tgtKind === 'queue') {
       proto = 'Kafka';
-      verbs = 'PRODUCE url_frontier.batch';
+      verbs = 'PRODUCE batch.size=128k (lz4)';
     } else if (tgtKind === 'dns') {
       proto = 'UDP';
       verbs = 'DNS A/AAAA (DoH/UDP :53)';
     } else if (tgtKind === 'cache') {
       proto = 'RESP';
-      verbs = 'GET robots:<host> (TTL 24h)';
-    } else if (tgtKind === 'k8s_svc' || tgtKind === 'k8s_pod' || tgtNode?.id === 'parser-svc') {
+      verbs = 'GEORADIUS / SET (Pipeline 16)';
+    } else if (tgtKind === 'k8s_svc' || tgtKind === 'k8s_pod' || tgtNode?.id === 'parser-svc' || tgtNode?.id === 'logstash-workers') {
       proto = 'gRPC';
-      verbs = 'h2c RPC Stream (HTML Chunk)';
-    } else if (e.source === 'chat-users' || tgtKind === 'ws-gw') {
+      verbs = 'gRPC Stream (Protobuf)';
+    } else if (e.source === 'chat-users' || tgtKind === 'ws-gw' || e.source === 'drivers-gps') {
       proto = 'WS';
-      verbs = '101 Switching Protocols';
+      verbs = '101 Switching Protocols (GPS)';
     }
 
     edgeMetrics[e.id] = {
@@ -383,7 +580,6 @@ export function tickSimulation(
     };
   }
 
-  // 3. System-wide summary
   const allNodes = Object.values(nodeMetrics);
   const avgErr = allNodes.length ? allNodes.reduce((s, m) => s + m.errorRatePct, 0) / allNodes.length : 0;
   const maxP99 = allNodes.length ? Math.max(...allNodes.map((m) => m.p99LatencyMs)) : 14;

@@ -13,6 +13,7 @@ export interface TelemetryPoint {
   dbPoolUsedPct: number;
   cacheHitPct: number;
   kafkaLag: number;
+  logIngestMBps: number;
   errorBudgetBurnRate: number;
 }
 
@@ -38,6 +39,13 @@ export const PROMQL_PRESETS: PromQlPreset[] = [
     query: 'histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket[1m])) by (le)) * 1000',
     unit: 'ms',
     description: 'Tracks the tail latency experienced by the worst 1% of users.',
+  },
+  {
+    id: 'log_ingest',
+    name: 'Log Ingestion Throughput',
+    query: 'sum(rate(fluentbit_output_proc_bytes_total[1m])) / 1024 / 1024',
+    unit: 'MB/s',
+    description: 'Real-time log volume shipped across DaemonSets into Kafka/ClickHouse.',
   },
   {
     id: 'kafka_lag',
@@ -94,10 +102,18 @@ export function evaluatePromQl(
     dbPoolUsedPct: 24,
     cacheHitPct: 94,
     kafkaLag: 12,
+    logIngestMBps: 180,
     errorBudgetBurnRate: 0.1,
   };
 
   const normalized = query.toLowerCase();
+
+  if (normalized.includes('fluentbit') || normalized.includes('log') || normalized.includes('bytes')) {
+    const series = history.map((h) => ({ timeLabel: h.timeLabel, value: h.logIngestMBps }));
+    const val = latest.logIngestMBps;
+    const status = val < 30 ? 'critical' : val < 100 ? 'warning' : 'nominal';
+    return { matchedQuery: query, currentValue: val, unit: 'MB/s', status, series };
+  }
 
   if (normalized.includes('5..') || normalized.includes('error')) {
     const series = history.map((h) => ({ timeLabel: h.timeLabel, value: h.rps5xx }));
@@ -141,7 +157,6 @@ export function evaluatePromQl(
     return { matchedQuery: query, currentValue: val, unit: 'x', status, series };
   }
 
-  // Fallback: Total Traffic rate
   const series = history.map((h) => ({ timeLabel: h.timeLabel, value: h.totalRps }));
   return { matchedQuery: query, currentValue: latest.totalRps, unit: 'req/s', status: 'nominal', series };
 }

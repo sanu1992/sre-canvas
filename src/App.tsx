@@ -21,6 +21,7 @@ import {
   Code2,
   Cpu,
   Database,
+  FileText,
   GitBranch,
   Globe,
   LineChart,
@@ -42,7 +43,9 @@ import {
 } from './engine/validator';
 import {
   TOPOLOGIES,
+  generateCentralizedLogs,
   tickSimulation,
+  type CentralizedLogEntry,
   type NodeLiveMetrics,
 } from './engine/simEngine';
 import type { TelemetryPoint } from './engine/metricsStore';
@@ -50,10 +53,11 @@ import { askOllama } from './engine/ollamaClient';
 import { MicroTerminal } from './components/MicroTerminal';
 import { PythonLab } from './components/PythonLab';
 import { ObservabilityDashboard } from './components/ObservabilityDashboard';
+import { GlobalLogStreamDrawer } from './components/GlobalLogStreamDrawer';
 import { SreEdge } from './components/SreEdge';
 
 type ThemeId = 'light' | 'slate' | 'nord' | 'midnight';
-type NodeCategory = 'network' | 'compute' | 'data' | 'cicd' | 'k8s';
+type NodeCategory = 'network' | 'compute' | 'data' | 'cicd' | 'k8s' | 'logging';
 
 interface SreNodeData {
   label: string;
@@ -66,18 +70,33 @@ interface SreNodeData {
 }
 
 const CLI_KINDS = new Set([
+  'customer',
+  'dns',
+  'cdn',
+  'waf',
+  'lb',
+  'gateway',
   'app',
   'mail',
   'cache',
+  'queue',
   'db',
-  'lb',
-  'k8s_pod',
-  'argocd',
+  'storage',
+  'git_repo',
   'ci_runner',
+  'sec_scan',
+  'registry',
+  'argocd',
   'k8s_ingress',
+  'k8s_svc',
+  'k8s_pod',
+  'k8s_hpa',
+  'log_shipper',
+  'log_indexer',
 ]);
 
 function getCategory(kind: string): NodeCategory {
+  if (['log_shipper', 'log_indexer'].includes(kind)) return 'logging';
   if (['customer', 'dns', 'cdn', 'waf', 'lb', 'gateway'].includes(kind)) return 'network';
   if (['cache', 'queue', 'db', 'storage'].includes(kind)) return 'data';
   if (['git_repo', 'ci_runner', 'sec_scan', 'registry', 'argocd'].includes(kind)) return 'cicd';
@@ -86,6 +105,7 @@ function getCategory(kind: string): NodeCategory {
 }
 
 function CategoryIcon({ cat }: { cat: NodeCategory }) {
+  if (cat === 'logging') return <FileText size={13} color="#f43f5e" />;
   if (cat === 'network') return <Globe size={13} color="#06b6d4" />;
   if (cat === 'data') return <Database size={13} color="#a855f7" />;
   if (cat === 'cicd') return <GitBranch size={13} color="#f59e0b" />;
@@ -152,6 +172,20 @@ function SreNode({ id, data }: { id: string; data: SreNodeData }) {
               </span>
             </>
           )}
+          {m.bufferUsedPct !== undefined && data.kind === 'log_shipper' && (
+            <>
+              <span>•</span>
+              <span style={{ color: m.bufferUsedPct > 80 ? '#ef4444' : undefined }}>
+                Buffer {m.bufferUsedPct}%
+              </span>
+            </>
+          )}
+          {m.logIngestMBps !== undefined && data.kind === 'log_indexer' && (
+            <>
+              <span>•</span>
+              <span>{m.logIngestMBps} MB/s</span>
+            </>
+          )}
           {m.cacheHitPct !== undefined && data.kind === 'cache' && (
             <>
               <span>•</span>
@@ -188,6 +222,16 @@ const PALETTE_GROUPS: {
   color: string;
   items: { kind: string; label: string; sub: string }[];
 }[] = [
+  {
+    title: 'Centralized Logging & Observability',
+    color: '#f43f5e',
+    items: [
+      { kind: 'log_shipper', label: 'Log Shipper Daemon', sub: 'Fluentbit / Vector (DaemonSet)' },
+      { kind: 'queue', label: 'Kafka Raw Logs', sub: 'Buffered Stream (LZ4)' },
+      { kind: 'log_indexer', label: 'Log Indexer (ClickHouse / ES)', sub: 'Columnar Store / Inverted Index' },
+      { kind: 'storage', label: 'Cold S3 Archive', sub: 'Parquet / Gzip Long-term Storage' },
+    ],
+  },
   {
     title: 'Edge & Network',
     color: '#06b6d4',
@@ -251,6 +295,8 @@ export default function App() {
   const [systemAvail, setSystemAvail] = useState(99.98);
   const [systemP99, setSystemP99] = useState(18);
   const [telemetryHistory, setTelemetryHistory] = useState<TelemetryPoint[]>([]);
+  const [centralizedLogs, setCentralizedLogs] = useState<CentralizedLogEntry[]>([]);
+  const [showGlobalLogs, setShowGlobalLogs] = useState(false);
 
   const [incident, setIncident] = useState<IncidentState>({
     active: false,
@@ -263,6 +309,35 @@ export default function App() {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('sre-canvas-theme', theme);
   }, [theme]);
+
+  const deleteNodeById = useCallback(
+    (id: string) => {
+      setNodes((nds) => nds.filter((n) => n.id !== id));
+      setEdges((eds) => eds.filter((e) => e.source !== id && e.target !== id));
+      setSelectedNode((prev) => (prev?.id === id ? null : prev));
+    },
+    [setNodes, setEdges]
+  );
+
+  const deleteEdgeById = useCallback(
+    (id: string) => {
+      setEdges((eds) => eds.filter((e) => e.id !== id));
+    },
+    [setEdges]
+  );
+
+  const nodesWithDelete: Node[] = nodes.map((n) => ({
+    ...n,
+    data: { ...n.data, onDelete: deleteNodeById },
+  }));
+
+  const edgesWithDelete = edges.map((e) => ({
+    ...e,
+    data: {
+      ...e.data,
+      onDelete: deleteEdgeById,
+    },
+  }));
 
   const loadScenarioTopology = (newScenarioId: ScenarioId) => {
     setScenarioId(newScenarioId);
@@ -290,6 +365,13 @@ export default function App() {
       setSystemAvail(sim.systemAvailability);
       setSystemP99(sim.systemP99);
 
+      // 1. Generate multi-service centralized log telemetry
+      const newLogs = generateCentralizedLogs(nodes, activeFault, incident.faultyNodeId);
+      if (newLogs.length > 0) {
+        setCentralizedLogs((prev) => [...prev.slice(-300), ...newLogs]);
+      }
+
+      // 2. Metrics & PromQL history
       const now = new Date();
       const timeLabel = now.toTimeString().split(' ')[0];
       const allNodeMetrics = Object.values(sim.nodeMetrics);
@@ -301,6 +383,7 @@ export default function App() {
       const dbNode = allNodeMetrics.find((m) => m.connPoolUsed !== undefined);
       const cacheNode = allNodeMetrics.find((m) => m.cacheHitPct !== undefined);
       const queueNode = allNodeMetrics.find((m) => m.queueLag !== undefined);
+      const indexerNode = allNodeMetrics.find((m) => m.logIngestMBps !== undefined);
 
       const burnRate = incident.active && !incident.resolved ? (sim.systemAvailability < 90 ? 14.4 : 3.6) : 0.08;
 
@@ -319,6 +402,7 @@ export default function App() {
         dbPoolUsedPct: dbNode?.connPoolUsed ? Math.round((dbNode.connPoolUsed / (dbNode.connPoolMax || 100)) * 100) : 24,
         cacheHitPct: cacheNode?.cacheHitPct ?? 94.2,
         kafkaLag: queueNode?.queueLag ?? 12,
+        logIngestMBps: indexerNode?.logIngestMBps ?? 180,
         errorBudgetBurnRate: burnRate,
       };
 
@@ -348,20 +432,6 @@ export default function App() {
 
     return () => clearInterval(interval);
   }, [nodes, edges, incident, scenarioId, setNodes, setEdges]);
-
-  const deleteNodeById = useCallback(
-    (id: string) => {
-      setNodes((nds) => nds.filter((n) => n.id !== id));
-      setEdges((eds) => eds.filter((e) => e.source !== id && e.target !== id));
-      setSelectedNode((prev) => (prev?.id === id ? null : prev));
-    },
-    [setNodes, setEdges]
-  );
-
-  const nodesWithDelete: Node[] = nodes.map((n) => ({
-    ...n,
-    data: { ...n.data, onDelete: deleteNodeById },
-  }));
 
   const onConnect = useCallback(
     (params: Connection) =>
@@ -429,7 +499,7 @@ ${JSON.stringify(summary, null, 2)}`;
     const cfg = SCENARIOS[scenarioId];
     const target =
       nodes.find((n) => n.data.kind === cfg.targetKind) ||
-      nodes.find((n) => n.data.kind === 'k8s_pod' || n.data.kind === 'app' || n.data.kind === 'db') ||
+      nodes.find((n) => n.data.kind === 'k8s_pod' || n.data.kind === 'app' || n.data.kind === 'log_indexer') ||
       nodes[nodes.length - 1];
 
     if (!target) {
@@ -494,12 +564,22 @@ ${JSON.stringify(summary, null, 2)}`;
         </div>
 
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          {/* Live Cluster Health Telemetry */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 10px', background: 'var(--bg-input)', borderRadius: 7, border: '1px solid var(--border-subtle)', fontSize: 11, fontFamily: 'monospace' }}>
             <Activity size={13} color={systemAvail > 99 ? '#22c55e' : '#ef4444'} />
             <span>Avail: <strong style={{ color: systemAvail > 99 ? '#22c55e' : '#ef4444' }}>{systemAvail}%</strong></span>
             <span>•</span>
             <span>p99: <strong style={{ color: systemP99 > 500 ? '#ef4444' : 'var(--text-primary)' }}>{systemP99}ms</strong></span>
           </div>
+
+          {/* Global Logs Toggle Button */}
+          <button
+            className={`btn ${showGlobalLogs ? 'btn-primary' : 'btn-ghost'}`}
+            onClick={() => setShowGlobalLogs((v) => !v)}
+            title="Toggle Centralized Multi-Service Ingestion Logs"
+          >
+            <FileText size={13} color="#f43f5e" /> Global Logs
+          </button>
 
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <Palette size={13} color="var(--text-muted)" />
@@ -655,7 +735,7 @@ ${JSON.stringify(summary, null, 2)}`;
             <div className="canvas-wrap">
               <ReactFlow
                 nodes={nodesWithDelete}
-                edges={edges}
+                edges={edgesWithDelete}
                 nodeTypes={nodeTypes}
                 edgeTypes={edgeTypes}
                 onNodesChange={onNodesChange}
@@ -680,6 +760,7 @@ ${JSON.stringify(summary, null, 2)}`;
                   nodeColor={(n) => {
                     if (n.data?.faulty) return '#ef4444';
                     const cat = getCategory(String(n.data?.kind));
+                    if (cat === 'logging') return '#f43f5e';
                     if (cat === 'network') return '#06b6d4';
                     if (cat === 'data') return '#a855f7';
                     if (cat === 'cicd') return '#f59e0b';
@@ -690,11 +771,11 @@ ${JSON.stringify(summary, null, 2)}`;
               </ReactFlow>
 
               <div className="canvas-hint">
-                <span>Hover wires for protocols &amp; verbs</span>
+                <span>Click wire ✕ to delete</span>
                 <span>•</span>
-                <span>Click nodes for CLI / kubectl</span>
+                <span>Click ANY node for Linux Shell</span>
                 <span>•</span>
-                <span>Switch service dropdown for dedicated architectures</span>
+                <span>Click Global Logs in topbar</span>
               </div>
             </div>
 
@@ -705,6 +786,14 @@ ${JSON.stringify(summary, null, 2)}`;
                 incident={incident}
                 onResolveIncident={resolveIncident}
                 onClose={() => setSelectedNode(null)}
+              />
+            )}
+
+            {showGlobalLogs && (
+              <GlobalLogStreamDrawer
+                logs={centralizedLogs}
+                onClear={() => setCentralizedLogs([])}
+                onClose={() => setShowGlobalLogs(false)}
               />
             )}
 

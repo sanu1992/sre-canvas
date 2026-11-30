@@ -15,7 +15,10 @@ export type ScenarioId =
   | 'urlshortener'
   | 'llm_rag'
   | 'k8s_gitops'
-  | 'webcrawler';
+  | 'webcrawler'
+  | 'logging_pipeline'
+  | 'uber_dispatch'
+  | 'food_delivery';
 
 export interface ScenarioConfig {
   id: ScenarioId;
@@ -32,7 +35,9 @@ export interface ScenarioConfig {
     | 'CACHE_DOWN'
     | 'CRASHLOOP'
     | 'IMAGE_PULL'
-    | 'ARGOCD_DRIFT';
+    | 'ARGOCD_DRIFT'
+    | 'LOG_BACKPRESSURE'
+    | 'GEO_HOTSPOT';
   serviceName: string;
   summary: string;
 }
@@ -158,6 +163,42 @@ export const SCENARIOS: Record<ScenarioId, ScenarioConfig> = {
     serviceName: 'fetcher-fleet.service',
     summary: 'Async DNS resolver socket backlog & open file descriptors exceeded ulimit (EMFILE)',
   },
+  logging_pipeline: {
+    id: 'logging_pipeline',
+    name: 'Centralized Logging & Observability Pipeline',
+    severity: 'SEV-1',
+    availability: 64,
+    httpErrors: 36,
+    rtoMinutes: 15,
+    targetKind: 'log_indexer',
+    rootCause: 'LOG_BACKPRESSURE',
+    serviceName: 'clickhouse-cluster.service',
+    summary: 'ClickHouse / Elasticsearch indexer disk I/O saturated; backpressure halted Fluentbit buffers',
+  },
+  uber_dispatch: {
+    id: 'uber_dispatch',
+    name: 'Uber / Ride-Hailing Real-Time Dispatch Engine',
+    severity: 'SEV-1',
+    availability: 61,
+    httpErrors: 39,
+    rtoMinutes: 15,
+    targetKind: 'app',
+    rootCause: 'GEO_HOTSPOT',
+    serviceName: 'dispatch-matcher.service',
+    summary: 'Geohash spatial partition lock contention on driver match ring during concert rush',
+  },
+  food_delivery: {
+    id: 'food_delivery',
+    name: 'Food Delivery Real-Time Order & Logistics (DoorDash/Swiggy)',
+    severity: 'SEV-1',
+    availability: 66,
+    httpErrors: 34,
+    rtoMinutes: 20,
+    targetKind: 'app',
+    rootCause: 'DB_POOL',
+    serviceName: 'kitchen-dispatcher.service',
+    summary: 'Two-phase lock contention on restaurant inventory and courier assignment transactions',
+  },
 };
 
 export interface IncidentState {
@@ -179,6 +220,48 @@ export function validateArchitecture(
 
   if (nodes.length === 0) {
     return [{ severity: 'error', message: 'Canvas is empty. Add components from the left sidebar.' }];
+  }
+
+  if (scenarioId === 'uber_dispatch') {
+    if (!types.has('cache')) {
+      issues.push({ severity: 'error', message: 'Ride-Hailing requires Redis Geospatial (H3/S2 geohash indices) for <5ms driver lookups.' });
+    }
+    if (!types.has('queue')) {
+      issues.push({ severity: 'error', message: 'Ride-Hailing requires Kafka (driver.locations) for high-frequency GPS ingestion.' });
+    }
+    if (!types.has('db')) {
+      issues.push({ severity: 'error', message: 'Missing Trip & Payment State DB (Postgres / CockroachDB) for trip audits.' });
+    }
+    return issues;
+  }
+
+  if (scenarioId === 'food_delivery') {
+    if (!types.has('queue')) {
+      issues.push({ severity: 'error', message: 'Food Delivery requires Kafka for asynchronous 3-party order lifecycle fan-out.' });
+    }
+    if (!types.has('cache')) {
+      issues.push({ severity: 'error', message: 'Food Delivery requires Redis for live restaurant menu items and courier statuses.' });
+    }
+    if (!types.has('db')) {
+      issues.push({ severity: 'error', message: 'Missing Order & Ledger transactional database.' });
+    }
+    return issues;
+  }
+
+  if (scenarioId === 'logging_pipeline') {
+    if (!types.has('log_shipper')) {
+      issues.push({ severity: 'error', message: 'Missing Edge Log Shipper (Fluentbit / Vector daemonset).' });
+    }
+    if (!types.has('queue')) {
+      issues.push({ severity: 'error', message: 'Reliability violation: Logging requires Kafka to decouple shippers from indexers.' });
+    }
+    if (!types.has('log_indexer')) {
+      issues.push({ severity: 'error', message: 'Missing Log Indexer & Analytics DB (ClickHouse / Elasticsearch / Loki).' });
+    }
+    if (!types.has('storage')) {
+      issues.push({ severity: 'error', message: 'Missing Cold Object Storage tier (S3/GCS) for log retention > 30 days.' });
+    }
+    return issues;
   }
 
   const isK8sMode = scenarioId === 'k8s_gitops' || types.has('k8s_pod') || types.has('argocd');
@@ -208,36 +291,21 @@ export function validateArchitecture(
     if (!types.has('k8s_pod')) {
       issues.push({ severity: 'error', message: 'Missing K8s Deployment / Pods workload.' });
     }
-
-    for (const edge of edges) {
-      const src = nodeById.get(edge.source)?.data.kind;
-      const tgt = nodeById.get(edge.target)?.data.kind;
-      if (src === 'ci_runner' && tgt === 'k8s_pod') {
-        issues.push({
-          severity: 'error',
-          message: 'GitOps Anti-Pattern: CI Runner pushing directly to K8s Pods. Route via Registry -> ArgoCD.',
-        });
-      }
-    }
   } else if (scenarioId === 'webcrawler') {
     if (!types.has('queue')) {
-      issues.push({ severity: 'error', message: 'Web Crawler requires a URL Frontier (Priority Queue / Kafka) for polite scheduling.' });
+      issues.push({ severity: 'error', message: 'Web Crawler requires a URL Frontier (Priority Queue / Kafka).' });
     }
     if (!types.has('dns')) {
-      issues.push({ severity: 'error', message: 'Web Crawler requires a High-Throughput Async DNS Cache & Resolver.' });
+      issues.push({ severity: 'error', message: 'Web Crawler requires an Async DNS Cache & Resolver.' });
     }
     if (!types.has('cache')) {
       issues.push({ severity: 'error', message: 'Web Crawler requires a Robots.txt & Host Politeness Cache.' });
     }
     if (!types.has('db')) {
-      issues.push({ severity: 'error', message: 'Web Crawler requires a Content Deduplication Store (SimHash / Fingerprint DB).' });
+      issues.push({ severity: 'error', message: 'Web Crawler requires a Content Deduplication Store (SimHash DB).' });
     }
     if (!types.has('storage')) {
-      issues.push({ severity: 'error', message: 'Web Crawler requires an Object Store (S3/WARC files) for raw document storage.' });
-    }
-    const appNodes = nodes.filter((n) => n.data.kind === 'app');
-    if (appNodes.length < 2) {
-      issues.push({ severity: 'warn', message: 'Scaling gap: Decouple Fetcher Fleet from HTML Parser & Link Extractor workers.' });
+      issues.push({ severity: 'error', message: 'Web Crawler requires an Object Store for raw WARC documents.' });
     }
   } else {
     if (!types.has('dns')) {
@@ -256,29 +324,10 @@ export function validateArchitecture(
     }
   }
 
-  if (scenarioId === 'youtube' && !types.has('cdn')) {
-    issues.push({ severity: 'error', message: 'YouTube requires a CDN for edge video delivery.' });
-  }
-  if (scenarioId === 'youtube' && !types.has('storage')) {
-    issues.push({ severity: 'error', message: 'YouTube requires Object Storage (S3/MinIO) for video chunks.' });
-  }
-  if (scenarioId === 'email' && !types.has('mail')) {
-    issues.push({ severity: 'error', message: 'Email Server requires an SMTP/IMAP Mail Server node.' });
-  }
-  if ((scenarioId === 'auth' || scenarioId === 'urlshortener') && !types.has('cache')) {
-    issues.push({ severity: 'error', message: `${SCENARIOS[scenarioId].name} requires a Redis Cache for low-latency reads.` });
-  }
-  if ((scenarioId === 'ecommerce' || scenarioId === 'chat') && !types.has('queue')) {
-    issues.push({ severity: 'error', message: `${SCENARIOS[scenarioId].name} requires a Message Queue (Kafka/RabbitMQ) for async fan-out/orders.` });
-  }
-  if (scenarioId === 'llm_rag' && !types.has('db')) {
-    issues.push({ severity: 'error', message: 'LLM RAG API requires a Database / Vector Store node.' });
-  }
-
   for (const edge of edges) {
     const src = nodeById.get(edge.source)?.data.kind;
     const tgt = nodeById.get(edge.target)?.data.kind;
-    if (src === 'customer' && (tgt === 'db' || tgt === 'cache' || (tgt === 'app' && scenarioId !== 'webcrawler'))) {
+    if (src === 'customer' && (tgt === 'db' || (tgt === 'app' && !['webcrawler', 'uber_dispatch', 'food_delivery'].includes(scenarioId)))) {
       issues.push({
         severity: 'error',
         message: `Direct wiring violation: Customer -> ${String(tgt).toUpperCase()} bypasses edge/LB/Ingress.`,
