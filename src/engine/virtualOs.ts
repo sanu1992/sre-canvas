@@ -61,10 +61,10 @@ export function createInitialOsState(hostname: string, serviceName: string): Vir
     totalDiskMb: 51200,
     baseDiskMb: 12288,
     processes: [
-      { pid: 1, ppid: 0, user: 'root', name: 'systemd', threads: 1, cpuPct: 0.2, memMb: 48, openFiles: 64, maxFiles: 65535, state: 'S' },
-      { pid: 812, ppid: 1, user: 'root', name: 'sshd', threads: 1, cpuPct: 0.1, memMb: 24, openFiles: 18, maxFiles: 65535, state: 'S', port: 22 },
-      { pid: 1420, ppid: 1, user: 'prom', name: 'node_exporter', threads: 4, cpuPct: 0.5, memMb: 62, openFiles: 22, maxFiles: 65535, state: 'S', port: 9100 },
-      { pid: 4821, ppid: 1, user: 'app', name: serviceName.replace('.service', ''), threads: 32, cpuPct: 12.4, memMb: 640, openFiles: 142, maxFiles: 65535, state: 'S', port: 8080 },
+      { pid: 1, ppid: 0, user: 'root', name: '/sbin/init systemd', threads: 1, cpuPct: 0.2, memMb: 48, openFiles: 64, maxFiles: 65535, state: 'S' },
+      { pid: 812, ppid: 1, user: 'root', name: '/usr/sbin/sshd -D', threads: 1, cpuPct: 0.1, memMb: 24, openFiles: 18, maxFiles: 65535, state: 'S', port: 22 },
+      { pid: 1420, ppid: 1, user: 'prom', name: '/usr/bin/node_exporter', threads: 4, cpuPct: 0.5, memMb: 62, openFiles: 22, maxFiles: 65535, state: 'S', port: 9100 },
+      { pid: 4821, ppid: 1, user: 'app', name: `/opt/app/${serviceName.replace('.service', '')} --port=8080`, threads: 32, cpuPct: 12.4, memMb: 640, openFiles: 142, maxFiles: 65535, state: 'S', port: 8080 },
     ],
     files: [
       { path: '/var/log/app.log', sizeMb: 180 },
@@ -113,7 +113,7 @@ export function injectOsFault(state: VirtualOsState, fault: ChaosFault): Virtual
       pid: 9104,
       ppid: 4821,
       user: 'app',
-      name: 'log-compressor',
+      name: '/usr/local/bin/log-compressor --threads=128',
       threads: 128,
       cpuPct: 86.5,
       memMb: 310,
@@ -181,7 +181,7 @@ export function injectOsFault(state: VirtualOsState, fault: ChaosFault): Virtual
     fresh.activeFault = 'ARGOCD_DRIFT';
     fresh.argoSync = 'OutOfSync';
     fresh.argoHealth = 'Degraded';
-    fresh.pods = [fresh.pods[0]]; // Drifted from 3 replicas down to 1
+    fresh.pods = [fresh.pods[0]];
     fresh.logs.push('WARN  argocd: Live cluster replicas=1 drifted from GitOps desired replicas=3');
     return fresh;
   }
@@ -204,12 +204,37 @@ function isFaultResolved(state: VirtualOsState): boolean {
   return true;
 }
 
+function stripAnsi(str: string): string {
+  return str.replace(/\x1b\[[0-9;]*m/g, '');
+}
+
+function applyPipes(lines: string[], pipes: string[]): string[] {
+  let current = lines;
+  for (const pipe of pipes) {
+    const p = pipe.trim();
+    if (p.startsWith('grep ')) {
+      const term = p.slice(5).replace(/^['"]|['"]$/g, '').toLowerCase();
+      current = current.filter((l) => stripAnsi(l).toLowerCase().includes(term));
+    } else if (p === 'wc -l') {
+      current = [String(current.length)];
+    } else if (p.startsWith('head')) {
+      const m = p.match(/-n\s*(\d+)|-(\d+)/);
+      const n = m ? Number(m[1] || m[2]) : 10;
+      current = current.slice(0, n);
+    } else if (p.startsWith('tail')) {
+      const m = p.match(/-n\s*(\d+)|-(\d+)/);
+      const n = m ? Number(m[1] || m[2]) : 10;
+      current = current.slice(-n);
+    }
+  }
+  return current;
+}
+
 export function executeOsCommand(
   state: VirtualOsState,
   rawCmd: string
 ): { output: string[]; nextState: VirtualOsState; justResolved: boolean } {
-  const cmd = rawCmd.trim();
-  const out: string[] = [];
+  const fullCmd = rawCmd.trim();
   const next: VirtualOsState = {
     ...state,
     processes: state.processes.map((p) => ({ ...p })),
@@ -219,22 +244,86 @@ export function executeOsCommand(
     pods: state.pods.map((p) => ({ ...p })),
   };
 
-  if (!cmd) return { output: [], nextState: next, justResolved: false };
+  if (!fullCmd) return { output: [], nextState: next, justResolved: false };
+
+  const segments = fullCmd.split('|');
+  const cmd = segments[0].trim();
+  const pipes = segments.slice(1);
+  let out: string[] = [];
 
   if (cmd === 'help') {
-    out.push('\x1b[33mLinux OS Commands:\x1b[0m');
-    out.push('  top | ps -efL | free -m | df -h | du -sh /var/*');
-    out.push('  lsof | ss -tulpn | journalctl | dmesg | systemctl status');
+    out.push('\x1b[33mLinux OS Commands (supports | grep, | wc -l, | head, | tail):\x1b[0m');
+    out.push('  ps | ps aux | ps -ef | ps -elf | ps -efL');
+    out.push('  top | free -m | df -h | du -sh /var/* | lsof | ss -tulpn');
+    out.push('  journalctl | dmesg | systemctl status | uptime | uname -a | clear');
     out.push('  kill -9 <PID> | truncate -s 0 <path> | ulimit -n 65535 | systemctl restart');
     out.push('\x1b[36mKubernetes & ArgoCD Commands:\x1b[0m');
-    out.push('  kubectl get pods           - List pods, status & restarts');
-    out.push('  kubectl describe pod       - Inspect pod events & failing image');
-    out.push('  kubectl logs               - View container crash logs');
-    out.push('  kubectl top pods           - Pod CPU/Memory usage');
-    out.push('  kubectl rollout undo       - Rollback bad deployment to v2.3');
-    out.push('  argocd app list            - Check GitOps Sync & Health status');
-    out.push('  argocd app diff            - Show live vs Git drift');
-    out.push('  argocd app sync            - Reconcile cluster with GitOps repo');
+    out.push('  kubectl get pods | kubectl describe pod | kubectl logs | kubectl top pods');
+    out.push('  kubectl rollout undo');
+    out.push('  argocd app list | argocd app diff | argocd app sync');
+  } else if (cmd === 'clear') {
+    return { output: ['\x1b[2J\x1b[H'], nextState: next, justResolved: false };
+  } else if (cmd === 'whoami') {
+    out.push('root');
+  } else if (cmd === 'hostname') {
+    out.push(next.hostname);
+  } else if (cmd === 'pwd') {
+    out.push('/root');
+  } else if (cmd.startsWith('uname')) {
+    out.push(cmd.includes('-a') ? `Linux ${next.hostname} 6.6.14-sre #1 SMP PREEMPT_DYNAMIC x86_64 GNU/Linux` : 'Linux');
+  } else if (cmd === 'uptime') {
+    const m = getOsMetrics(next);
+    const load1 = (m.cpuPct / 25).toFixed(2);
+    out.push(` 13:19:04 up 14 days,  4:12,  1 user,  load average: ${load1}, 0.42, 0.38`);
+  } else if (cmd === 'ps') {
+    out.push('  PID TTY          TIME CMD');
+    out.push(' 6102 pts/0    00:00:00 bash');
+    out.push(' 6145 pts/0    00:00:00 ps');
+  } else if (cmd.startsWith('ps ')) {
+    const args = cmd.slice(3).trim();
+    if (args.includes('aux')) {
+      out.push('USER       PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND');
+      next.processes.forEach((p) => {
+        const memPct = ((p.memMb / next.totalMemMb) * 100).toFixed(1);
+        const rss = p.memMb * 1024;
+        const vsz = rss * 2;
+        out.push(
+          `${p.user.padEnd(9)} ${String(p.pid).padStart(4)} ${p.cpuPct.toFixed(1).padStart(4)} ${memPct.padStart(4)} ${String(vsz).padStart(7)} ${String(rss).padStart(6)} ?        ${p.state}sl  Nov16   1:24 ${p.name}`
+        );
+      });
+    } else if (args.includes('L')) {
+      // ps -efL / ps -eLf (Shows LWP thread IDs)
+      out.push('UID        PID  PPID   LWP  C NLWP STIME TTY          TIME CMD');
+      next.processes.forEach((p) => {
+        const sampleThreads = Math.min(p.threads, 3);
+        for (let i = 0; i < sampleThreads; i++) {
+          const lwp = p.pid + i;
+          out.push(
+            `${p.user.padEnd(9)} ${String(p.pid).padStart(4)}  ${String(p.ppid).padStart(4)}  ${String(lwp).padStart(4)}  ${Math.round(p.cpuPct / 10)} ${String(p.threads).padStart(4)} Nov16 ?        00:01:12 ${p.name}`
+          );
+        }
+        if (p.threads > 3) {
+          out.push(`          ... (${p.threads - 3} more LWP threads for PID ${p.pid})`);
+        }
+      });
+    } else if (args.includes('l')) {
+      // ps -elf (Long format with F, S, PRI, NI, SZ)
+      out.push('F S UID        PID  PPID  C PRI  NI ADDR SZ WCHAN  STIME TTY          TIME CMD');
+      next.processes.forEach((p) => {
+        const sz = Math.round(p.memMb * 256);
+        out.push(
+          `4 ${p.state} ${p.user.padEnd(9)} ${String(p.pid).padStart(4)}  ${String(p.ppid).padStart(4)}  ${Math.round(p.cpuPct / 10)}  80   0 - ${String(sz).padStart(6)} ep_pol Nov16 ?        00:01:24 ${p.name}`
+        );
+      });
+    } else {
+      // ps -ef (Standard full format)
+      out.push('UID        PID  PPID  C STIME TTY          TIME CMD');
+      next.processes.forEach((p) => {
+        out.push(
+          `${p.user.padEnd(9)} ${String(p.pid).padStart(4)}  ${String(p.ppid).padStart(4)}  ${Math.round(p.cpuPct / 10)} Nov16 ?        00:01:24 ${p.name}`
+        );
+      });
+    }
   } else if (cmd === 'top') {
     const m = getOsMetrics(next);
     out.push(`top - up 14 days | Tasks: ${next.processes.length} total | CPU: ${m.cpuPct}% | Mem: ${m.usedMemMb}/${next.totalMemMb} MB (${m.memPct}%)`);
@@ -246,13 +335,6 @@ export function executeOsCommand(
           `${String(p.pid).padStart(5)} ${p.user.padEnd(9)} ${String(p.threads).padStart(3)}  ${p.state}  ${p.cpuPct.toFixed(1).padStart(5)}  ${String(p.memMb).padStart(8)}  ${p.name}`
         );
       });
-  } else if (cmd.startsWith('ps')) {
-    out.push('USER       PID  PPID  NLWP STAT  %CPU   MEM(MB) COMMAND');
-    next.processes.forEach((p) => {
-      out.push(
-        `${p.user.padEnd(9)} ${String(p.pid).padStart(4)}  ${String(p.ppid).padStart(4)}  ${String(p.threads).padStart(4)}   ${p.state}   ${p.cpuPct.toFixed(1).padStart(5)}  ${String(p.memMb).padStart(8)} ${p.name}`
-      );
-    });
   } else if (cmd.startsWith('free')) {
     const m = getOsMetrics(next);
     const avail = next.totalMemMb - m.usedMemMb;
@@ -277,7 +359,7 @@ export function executeOsCommand(
     out.push('COMMAND           PID  OPEN_FD / LIMIT');
     next.processes.forEach((p) => {
       const warn = p.openFiles >= p.maxFiles ? '\x1b[31m (EXHAUSTED!)\x1b[0m' : '';
-      out.push(`${p.name.padEnd(16)} ${String(p.pid).padStart(4)}  ${p.openFiles} / ${p.maxFiles}${warn}`);
+      out.push(`${p.name.split(' ')[0].slice(0, 16).padEnd(16)} ${String(p.pid).padStart(4)}  ${p.openFiles} / ${p.maxFiles}${warn}`);
     });
   } else if (cmd.startsWith('ss')) {
     out.push('Netid State   Recv-Q Send-Q Local Address:Port  Process');
@@ -285,12 +367,14 @@ export function executeOsCommand(
       .filter((p) => p.port)
       .forEach((p) => {
         const recvQ = next.activeFault === 'FD_EXHAUSTION' && p.port === 8080 ? '\x1b[31m128\x1b[0m' : '0';
-        out.push(`tcp   LISTEN  ${recvQ.padEnd(6)} 128    0.0.0.0:${String(p.port).padEnd(10)} ${p.name}(pid=${p.pid})`);
+        out.push(`tcp   LISTEN  ${recvQ.padEnd(6)} 128    0.0.0.0:${String(p.port).padEnd(10)} ${p.name.split(' ')[0]}(pid=${p.pid})`);
       });
   } else if (cmd.startsWith('journalctl')) {
     next.logs.forEach((line) => out.push(line));
   } else if (cmd.startsWith('dmesg')) {
     next.dmesg.forEach((line) => out.push(line));
+  } else if (cmd === 'systemctl' || cmd === 'systemctl --help') {
+    out.push('Usage: systemctl [status|restart] <service>');
   } else if (cmd.startsWith('systemctl status')) {
     const healthy = next.activeFault === 'NONE';
     const statusText = healthy
@@ -298,18 +382,26 @@ export function executeOsCommand(
       : `\x1b[31mdegraded (${next.activeFault})\x1b[0m`;
     out.push(`● ${next.serviceName} - Managed Service`);
     out.push(`   Active: ${statusText}`);
-  } else if (cmd.startsWith('kubectl get pods')) {
+  } else if (cmd === 'kubectl' || cmd === 'kubectl --help' || cmd === 'kubectl help') {
+    out.push('kubectl controls the Kubernetes cluster manager.');
+    out.push('Available Commands:');
+    out.push('  kubectl get pods           List pods, status & restarts');
+    out.push('  kubectl describe pod       Inspect pod events & image');
+    out.push('  kubectl logs               Print container logs');
+    out.push('  kubectl top pods           Display pod CPU/Memory usage');
+    out.push('  kubectl rollout undo       Rollback bad deployment');
+  } else if (cmd.startsWith('kubectl get pods') || cmd.startsWith('kubectl get po')) {
     out.push('NAME                     READY   STATUS             RESTARTS   IMAGE');
     next.pods.forEach((p) => {
       const color = p.status === 'Running' ? '\x1b[32m' : '\x1b[31m';
       out.push(`${p.name.padEnd(24)} ${p.ready.padEnd(7)} ${color}${p.status.padEnd(18)}\x1b[0m ${String(p.restarts).padEnd(10)} ${p.image}`);
     });
-  } else if (cmd.startsWith('kubectl top pods')) {
+  } else if (cmd.startsWith('kubectl top pods') || cmd.startsWith('kubectl top po')) {
     out.push('NAME                     CPU(cores)   MEMORY(bytes)');
     next.pods.forEach((p) => {
       out.push(`${p.name.padEnd(24)} ${p.cpu.padEnd(12)} ${p.mem}`);
     });
-  } else if (cmd.startsWith('kubectl describe pod')) {
+  } else if (cmd.startsWith('kubectl describe pod') || cmd.startsWith('kubectl describe po')) {
     const bad = next.pods.find((p) => p.status !== 'Running') || next.pods[0];
     out.push(`Name:   ${bad.name}`);
     out.push(`Image:  ${bad.image}`);
@@ -321,6 +413,12 @@ export function executeOsCommand(
     next.pods = createInitialOsState(next.hostname, next.serviceName).pods;
     next.argoHealth = 'Healthy';
     out.push('\x1b[32mdeployment.apps/api-deploy rolled back to revision 12 (registry.local/api:v2.3).\x1b[0m');
+  } else if (cmd === 'argocd' || cmd === 'argocd --help') {
+    out.push('argocd controls an Argo CD GitOps server.');
+    out.push('Available Commands:');
+    out.push('  argocd app list            List applications & sync status');
+    out.push('  argocd app diff            Show live vs GitOps drift');
+    out.push('  argocd app sync            Reconcile cluster with Git');
   } else if (cmd.startsWith('argocd app list')) {
     const syncColor = next.argoSync === 'Synced' ? '\x1b[32m' : '\x1b[31m';
     const healthColor = next.argoHealth === 'Healthy' ? '\x1b[32m' : '\x1b[31m';
@@ -372,7 +470,11 @@ export function executeOsCommand(
     next.logs.push(`INFO  ${next.serviceName}: restarted cleanly — all health checks passing`);
     out.push(`\x1b[32mRestarted ${next.serviceName}.\x1b[0m`);
   } else {
-    out.push(`bash: ${cmd}: command not found (type 'help')`);
+    out.push(`bash: ${cmd.split(' ')[0]}: command not found (type 'help')`);
+  }
+
+  if (pipes.length > 0) {
+    out = applyPipes(out, pipes);
   }
 
   let justResolved = false;

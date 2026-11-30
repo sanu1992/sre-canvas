@@ -10,10 +10,10 @@ import {
   Handle,
   Position,
   type Connection,
-  type Edge,
   type Node,
 } from '@xyflow/react';
 import {
+  Activity,
   AlertTriangle,
   Bot,
   Boxes,
@@ -23,11 +23,12 @@ import {
   Database,
   GitBranch,
   Globe,
+  LineChart,
   Palette,
   Play,
+  RotateCcw,
   Server,
   ShieldAlert,
-  Sparkles,
   Terminal,
   Trash2,
   X,
@@ -39,9 +40,17 @@ import {
   type ScenarioId,
   type ValidationIssue,
 } from './engine/validator';
+import {
+  TOPOLOGIES,
+  tickSimulation,
+  type NodeLiveMetrics,
+} from './engine/simEngine';
+import type { TelemetryPoint } from './engine/metricsStore';
 import { askOllama } from './engine/ollamaClient';
 import { MicroTerminal } from './components/MicroTerminal';
 import { PythonLab } from './components/PythonLab';
+import { ObservabilityDashboard } from './components/ObservabilityDashboard';
+import { SreEdge } from './components/SreEdge';
 
 type ThemeId = 'light' | 'slate' | 'nord' | 'midnight';
 type NodeCategory = 'network' | 'compute' | 'data' | 'cicd' | 'k8s';
@@ -52,6 +61,7 @@ interface SreNodeData {
   kind: string;
   faulty?: boolean;
   healthy?: boolean;
+  metrics?: NodeLiveMetrics;
   onDelete?: (id: string) => void;
 }
 
@@ -86,6 +96,7 @@ function CategoryIcon({ cat }: { cat: NodeCategory }) {
 function SreNode({ id, data }: { id: string; data: SreNodeData }) {
   const cat = getCategory(data.kind);
   const isCli = CLI_KINDS.has(data.kind);
+  const m = data.metrics;
   const stateCls = data.faulty
     ? 'critical-fault'
     : data.healthy
@@ -121,8 +132,43 @@ function SreNode({ id, data }: { id: string; data: SreNodeData }) {
         <span style={{ fontWeight: 700, fontSize: 13 }}>{data.label}</span>
       </div>
       {data.sub && (
-        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3 }}>{data.sub}</div>
+        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>{data.sub}</div>
       )}
+
+      {m && (
+        <div className="node-live-metrics-bar">
+          <span>{m.p99LatencyMs}ms</span>
+          <span>•</span>
+          <span style={{ color: m.errorRatePct > 5 ? '#ef4444' : undefined }}>
+            {m.errorRatePct > 0 ? `${m.errorRatePct.toFixed(1)}% err` : '0% err'}
+          </span>
+          <span>•</span>
+          <span>CPU {m.cpuPct}%</span>
+          {m.connPoolUsed !== undefined && data.kind === 'db' && (
+            <>
+              <span>•</span>
+              <span style={{ color: m.connPoolUsed > 90 ? '#ef4444' : undefined }}>
+                Pool {m.connPoolUsed}/{m.connPoolMax}
+              </span>
+            </>
+          )}
+          {m.cacheHitPct !== undefined && data.kind === 'cache' && (
+            <>
+              <span>•</span>
+              <span>Hit {m.cacheHitPct.toFixed(0)}%</span>
+            </>
+          )}
+          {m.queueLag !== undefined && data.kind === 'queue' && (
+            <>
+              <span>•</span>
+              <span style={{ color: m.queueLag > 1000 ? '#ef4444' : undefined }}>
+                Lag: {m.queueLag > 1000 ? `${(m.queueLag / 1000).toFixed(0)}k` : m.queueLag}
+              </span>
+            </>
+          )}
+        </div>
+      )}
+
       {isCli && (
         <div className="node-cli-pill">
           <Terminal size={9} style={{ verticalAlign: 'middle', marginRight: 3 }} />
@@ -135,6 +181,7 @@ function SreNode({ id, data }: { id: string; data: SreNodeData }) {
 }
 
 const nodeTypes = { sreNode: SreNode };
+const edgeTypes = { sreEdge: SreEdge };
 
 const PALETTE_GROUPS: {
   title: string;
@@ -161,7 +208,7 @@ const PALETTE_GROUPS: {
       { kind: 'mail', label: 'Mail Server', sub: 'SMTP / IMAP' },
       { kind: 'cache', label: 'Redis Cache', sub: 'In-Memory Store' },
       { kind: 'queue', label: 'Message Queue', sub: 'Kafka / RabbitMQ' },
-      { kind: 'db', label: 'Primary Database', sub: 'Postgres / Vector DB' },
+      { kind: 'db', label: 'Primary Database', sub: 'Postgres / MySQL' },
       { kind: 'storage', label: 'Object Storage', sub: 'S3 / MinIO' },
     ],
   },
@@ -182,66 +229,28 @@ const PALETTE_GROUPS: {
   },
 ];
 
-const initialNodes: Node[] = [
-  { id: 'cust', type: 'sreNode', position: { x: 260, y: 20 }, data: { label: 'Customer', sub: 'HTTPS Client', kind: 'customer' } },
-  { id: 'dns', type: 'sreNode', position: { x: 260, y: 115 }, data: { label: 'DNS', sub: 'Route53 / CoreDNS', kind: 'dns' } },
-  { id: 'lb', type: 'sreNode', position: { x: 260, y: 215 }, data: { label: 'Load Balancer', sub: 'L7 Reverse Proxy', kind: 'lb' } },
-  { id: 'app-1', type: 'sreNode', position: { x: 100, y: 340 }, data: { label: 'Instance 01', sub: 'App :8080', kind: 'app' } },
-  { id: 'app-2', type: 'sreNode', position: { x: 420, y: 340 }, data: { label: 'Instance 02', sub: 'App :8080', kind: 'app' } },
-  { id: 'db', type: 'sreNode', position: { x: 260, y: 475 }, data: { label: 'Backend Services', sub: 'Primary DB / Storage', kind: 'db' } },
-];
-
-const initialEdges: Edge[] = [
-  { id: 'e1', source: 'cust', target: 'dns', animated: true },
-  { id: 'e2', source: 'dns', target: 'lb', animated: true },
-  { id: 'e3', source: 'lb', target: 'app-1', animated: true },
-  { id: 'e4', source: 'lb', target: 'app-2', animated: true },
-  { id: 'e5', source: 'app-1', target: 'db' },
-  { id: 'e6', source: 'app-2', target: 'db' },
-];
-
-const K8S_GITOPS_NODES: Node[] = [
-  { id: 'git', type: 'sreNode', position: { x: 30, y: 25 }, data: { label: 'Git Repo', sub: 'Source + Helm/YAML', kind: 'git_repo' } },
-  { id: 'ci', type: 'sreNode', position: { x: 30, y: 135 }, data: { label: 'CI Runner', sub: 'Build & Test', kind: 'ci_runner' } },
-  { id: 'trivy', type: 'sreNode', position: { x: 30, y: 255 }, data: { label: 'Trivy Scanner', sub: 'CVE & Image Sign', kind: 'sec_scan' } },
-  { id: 'reg', type: 'sreNode', position: { x: 30, y: 365 }, data: { label: 'Docker Registry', sub: 'OCI Images', kind: 'registry' } },
-  { id: 'argo', type: 'sreNode', position: { x: 270, y: 235 }, data: { label: 'ArgoCD', sub: 'GitOps Pull Sync', kind: 'argocd' } },
-  { id: 'cust', type: 'sreNode', position: { x: 520, y: 25 }, data: { label: 'Customer', sub: 'HTTPS Traffic', kind: 'customer' } },
-  { id: 'ing', type: 'sreNode', position: { x: 520, y: 135 }, data: { label: 'K8s Ingress', sub: 'TLS & Routing', kind: 'k8s_ingress' } },
-  { id: 'svc', type: 'sreNode', position: { x: 520, y: 255 }, data: { label: 'K8s Service', sub: 'ClusterIP :8080', kind: 'k8s_svc' } },
-  { id: 'pod', type: 'sreNode', position: { x: 520, y: 365 }, data: { label: 'K8s Deployment', sub: '3x Replicas', kind: 'k8s_pod' } },
-  { id: 'hpa', type: 'sreNode', position: { x: 740, y: 365 }, data: { label: 'HPA / KEDA', sub: 'Auto-Scale Pods', kind: 'k8s_hpa' } },
-];
-
-const K8S_GITOPS_EDGES: Edge[] = [
-  { id: 'ke1', source: 'git', target: 'ci', animated: true },
-  { id: 'ke2', source: 'ci', target: 'trivy', animated: true },
-  { id: 'ke3', source: 'trivy', target: 'reg', animated: true },
-  { id: 'ke4', source: 'git', target: 'argo', animated: true },
-  { id: 'ke5', source: 'reg', target: 'pod', animated: true },
-  { id: 'ke6', source: 'argo', target: 'pod', animated: true },
-  { id: 'ke7', source: 'cust', target: 'ing', animated: true },
-  { id: 'ke8', source: 'ing', target: 'svc', animated: true },
-  { id: 'ke9', source: 'svc', target: 'pod', animated: true },
-  { id: 'ke10', source: 'hpa', target: 'pod' },
-];
-
 export default function App() {
   const [theme, setTheme] = useState<ThemeId>(() => {
     const saved = localStorage.getItem('sre-canvas-theme') as ThemeId | null;
     return saved || 'slate';
   });
-  const [activeTab, setActiveTab] = useState<'canvas' | 'python'>('canvas');
+  const [activeTab, setActiveTab] = useState<'canvas' | 'obs' | 'python'>('canvas');
   const [ollamaModel, setOllamaModel] = useState<string>('qwen3-vl-16k');
   const [scenarioId, setScenarioId] = useState<ScenarioId>('payment');
   const [searchTerm, setSearchTerm] = useState('');
-  const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
-  const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
+
+  const [nodes, setNodes, onNodesChange] = useNodesState(TOPOLOGIES.payment.nodes);
+  const [edges, setEdges, onEdgesChange] = useEdgesState(TOPOLOGIES.payment.edges);
+
   const [apiCritical, setApiCritical] = useState(true);
   const [issues, setIssues] = useState<ValidationIssue[]>([]);
   const [selectedNode, setSelectedNode] = useState<Node | null>(null);
   const [aiCritique, setAiCritique] = useState<string>('');
   const [critiquing, setCritiquing] = useState(false);
+
+  const [systemAvail, setSystemAvail] = useState(99.98);
+  const [systemP99, setSystemP99] = useState(18);
+  const [telemetryHistory, setTelemetryHistory] = useState<TelemetryPoint[]>([]);
 
   const [incident, setIncident] = useState<IncidentState>({
     active: false,
@@ -254,6 +263,91 @@ export default function App() {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('sre-canvas-theme', theme);
   }, [theme]);
+
+  const loadScenarioTopology = (newScenarioId: ScenarioId) => {
+    setScenarioId(newScenarioId);
+    const topo = TOPOLOGIES[newScenarioId] || TOPOLOGIES.payment;
+    setNodes(topo.nodes);
+    setEdges(topo.edges);
+    setIssues([]);
+    setSelectedNode(null);
+    setAiCritique('');
+    setIncident({
+      active: false,
+      resolved: false,
+      scenario: SCENARIOS[newScenarioId] || SCENARIOS.payment,
+      faultyNodeId: null,
+    });
+  };
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      const activeFault = incident.active && !incident.resolved ? incident.scenario.rootCause : 'NONE';
+      const baseRps = TOPOLOGIES[scenarioId]?.defaultRps || 5000;
+
+      const sim = tickSimulation(nodes, edges, incident.faultyNodeId, activeFault, baseRps);
+
+      setSystemAvail(sim.systemAvailability);
+      setSystemP99(sim.systemP99);
+
+      const now = new Date();
+      const timeLabel = now.toTimeString().split(' ')[0];
+      const allNodeMetrics = Object.values(sim.nodeMetrics);
+      const totalRps = allNodeMetrics.reduce((s, m) => s + m.rps, 0) || baseRps;
+      const avgErr = allNodeMetrics.length ? allNodeMetrics.reduce((s, m) => s + m.errorRatePct, 0) / allNodeMetrics.length : 0;
+      const rps5xx = Math.round((totalRps * avgErr) / 100);
+      const rps4xx = Math.round(totalRps * 0.02);
+      const rps2xx = Math.max(0, totalRps - rps5xx - rps4xx);
+      const dbNode = allNodeMetrics.find((m) => m.connPoolUsed !== undefined);
+      const cacheNode = allNodeMetrics.find((m) => m.cacheHitPct !== undefined);
+      const queueNode = allNodeMetrics.find((m) => m.queueLag !== undefined);
+
+      const burnRate = incident.active && !incident.resolved ? (sim.systemAvailability < 90 ? 14.4 : 3.6) : 0.08;
+
+      const newPoint: TelemetryPoint = {
+        timestamp: now.getTime(),
+        timeLabel,
+        totalRps,
+        rps2xx,
+        rps4xx,
+        rps5xx,
+        p50Ms: Math.round(sim.systemP99 * 0.4),
+        p90Ms: Math.round(sim.systemP99 * 0.75),
+        p99Ms: sim.systemP99,
+        avgCpu: Math.round(allNodeMetrics.reduce((s, m) => s + m.cpuPct, 0) / (allNodeMetrics.length || 1)),
+        avgMem: Math.round(allNodeMetrics.reduce((s, m) => s + m.memPct, 0) / (allNodeMetrics.length || 1)),
+        dbPoolUsedPct: dbNode?.connPoolUsed ? Math.round((dbNode.connPoolUsed / (dbNode.connPoolMax || 100)) * 100) : 24,
+        cacheHitPct: cacheNode?.cacheHitPct ?? 94.2,
+        kafkaLag: queueNode?.queueLag ?? 12,
+        errorBudgetBurnRate: burnRate,
+      };
+
+      setTelemetryHistory((prev) => [...prev.slice(-39), newPoint]);
+
+      setNodes((nds) =>
+        nds.map((n) => ({
+          ...n,
+          data: {
+            ...n.data,
+            metrics: sim.nodeMetrics[n.id],
+          },
+        }))
+      );
+
+      setEdges((eds) =>
+        eds.map((e) => ({
+          ...e,
+          data: {
+            ...e.data,
+            metrics: sim.edgeMetrics[e.id],
+            faulty: (sim.edgeMetrics[e.id]?.errorRatePct ?? 0) > 5,
+          },
+        }))
+      );
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [nodes, edges, incident, scenarioId, setNodes, setEdges]);
 
   const deleteNodeById = useCallback(
     (id: string) => {
@@ -270,7 +364,8 @@ export default function App() {
   }));
 
   const onConnect = useCallback(
-    (params: Connection) => setEdges((eds) => addEdge({ ...params, animated: true }, eds)),
+    (params: Connection) =>
+      setEdges((eds) => addEdge({ ...params, type: 'sreEdge', animated: true }, eds)),
     [setEdges]
   );
 
@@ -281,25 +376,10 @@ export default function App() {
       {
         id,
         type: 'sreNode',
-        position: { x: 180 + Math.random() * 140, y: 120 + Math.random() * 160 },
+        position: { x: 200 + Math.random() * 160, y: 140 + Math.random() * 160 },
         data: { label, sub, kind },
       },
     ]);
-  };
-
-  const loadK8sTemplate = () => {
-    setScenarioId('k8s_gitops');
-    setNodes(K8S_GITOPS_NODES);
-    setEdges(K8S_GITOPS_EDGES);
-    setIssues([]);
-    setSelectedNode(null);
-    setAiCritique('');
-    setIncident({
-      active: false,
-      resolved: false,
-      scenario: SCENARIOS.k8s_gitops,
-      faultyNodeId: null,
-    });
   };
 
   const clearCanvas = () => {
@@ -323,16 +403,19 @@ export default function App() {
     const summary = {
       service: SCENARIOS[scenarioId].name,
       apiCritical,
-      nodes: nodes.map((n) => ({ id: n.id, label: n.data.label, kind: n.data.kind })),
-      edges: edges.map((e) => `${e.source} -> ${e.target}`),
+      liveP99Latency: `${systemP99}ms`,
+      liveAvailability: `${systemAvail}%`,
+      nodes: nodes.map((n) => ({ id: n.id, label: n.data.label, kind: n.data.kind, metrics: n.data.metrics })),
+      edges: edges.map((e) => `${e.source} -> ${e.target} (${(e.data?.metrics as { protocol?: string })?.protocol || 'TCP'})`),
     };
 
-    const prompt = `You are a Principal SRE / System Design interviewer at Google/Amazon.
-Critique this candidate's HLD/Kubernetes architecture for "${summary.service}" (Critical Availability: ${apiCritical}).
+    const prompt = `You are a Principal SRE / Distributed Systems interviewer at Google/Amazon.
+Critique this candidate's live architecture for "${summary.service}" (Critical Availability: ${apiCritical}).
+Live cluster metrics: p99 Latency=${summary.liveP99Latency}, System Availability=${summary.liveAvailability}.
 Give:
 1. Score out of 10
-2. Top 2 Single Points of Failure, GitOps risks, or scaling bottlenecks
-3. One concrete architectural improvement
+2. Top 2 Single Points of Failure, Network Bottlenecks, or Data Consistency Risks
+3. One concrete architectural improvement (e.g. caching, queue partitioning, connection pooling)
 
 Architecture JSON:
 ${JSON.stringify(summary, null, 2)}`;
@@ -346,7 +429,7 @@ ${JSON.stringify(summary, null, 2)}`;
     const cfg = SCENARIOS[scenarioId];
     const target =
       nodes.find((n) => n.data.kind === cfg.targetKind) ||
-      nodes.find((n) => n.data.kind === 'k8s_pod' || n.data.kind === 'app') ||
+      nodes.find((n) => n.data.kind === 'k8s_pod' || n.data.kind === 'app' || n.data.kind === 'db') ||
       nodes[nodes.length - 1];
 
     if (!target) {
@@ -393,7 +476,13 @@ ${JSON.stringify(summary, null, 2)}`;
               className={`btn ${activeTab === 'canvas' ? 'btn-primary' : 'btn-ghost'}`}
               onClick={() => setActiveTab('canvas')}
             >
-              <Boxes size={14} /> HLD &amp; K8s Lab
+              <Boxes size={14} /> Distributed Topology
+            </button>
+            <button
+              className={`btn ${activeTab === 'obs' ? 'btn-primary' : 'btn-ghost'}`}
+              onClick={() => setActiveTab('obs')}
+            >
+              <LineChart size={14} /> Observability &amp; PromQL
             </button>
             <button
               className={`btn ${activeTab === 'python' ? 'btn-primary' : 'btn-ghost'}`}
@@ -405,6 +494,13 @@ ${JSON.stringify(summary, null, 2)}`;
         </div>
 
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 10px', background: 'var(--bg-input)', borderRadius: 7, border: '1px solid var(--border-subtle)', fontSize: 11, fontFamily: 'monospace' }}>
+            <Activity size={13} color={systemAvail > 99 ? '#22c55e' : '#ef4444'} />
+            <span>Avail: <strong style={{ color: systemAvail > 99 ? '#22c55e' : '#ef4444' }}>{systemAvail}%</strong></span>
+            <span>•</span>
+            <span>p99: <strong style={{ color: systemP99 > 500 ? '#ef4444' : 'var(--text-primary)' }}>{systemP99}ms</strong></span>
+          </div>
+
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <Palette size={13} color="var(--text-muted)" />
             <select
@@ -413,8 +509,8 @@ ${JSON.stringify(summary, null, 2)}`;
               onChange={(e) => setTheme(e.target.value as ThemeId)}
               title="Switch Theme"
             >
-              <option value="light">Light</option>
               <option value="slate">Slate</option>
+              <option value="light">Light</option>
               <option value="nord">Nord</option>
               <option value="midnight">Midnight</option>
             </select>
@@ -429,22 +525,24 @@ ${JSON.stringify(summary, null, 2)}`;
             style={{ width: 105 }}
           />
 
+          <select
+            className="topbar-select"
+            value={scenarioId}
+            onChange={(e) => loadScenarioTopology(e.target.value as ScenarioId)}
+            title="Select Service Topology"
+          >
+            {Object.values(SCENARIOS).map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+          <button className="btn" onClick={() => loadScenarioTopology(scenarioId)} title="Reset to default topology">
+            <RotateCcw size={13} /> Reset
+          </button>
+
           {activeTab === 'canvas' && (
             <>
-              <select
-                className="topbar-select"
-                value={scenarioId}
-                onChange={(e) => setScenarioId(e.target.value as ScenarioId)}
-              >
-                {Object.values(SCENARIOS).map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-              <button className="btn" onClick={loadK8sTemplate} title="Load full CI/CD + ArgoCD + K8s template">
-                <Sparkles size={13} color="#10b981" /> K8s GitOps
-              </button>
               <label style={{ fontSize: 12, display: 'flex', gap: 4, alignItems: 'center', color: 'var(--text-primary)' }}>
                 <input
                   type="checkbox"
@@ -470,7 +568,14 @@ ${JSON.stringify(summary, null, 2)}`;
         </div>
       </div>
 
-      {activeTab === 'python' ? (
+      {activeTab === 'obs' ? (
+        <ObservabilityDashboard
+          history={telemetryHistory}
+          nodes={nodes}
+          scenario={SCENARIOS[scenarioId]}
+          incidentActive={incident.active && !incident.resolved}
+        />
+      ) : activeTab === 'python' ? (
         <PythonLab ollamaModel={ollamaModel} />
       ) : (
         <>
@@ -485,8 +590,8 @@ ${JSON.stringify(summary, null, 2)}`;
                 </strong>
               </div>
               <div>
-                Availability: <strong>{incident.resolved ? '99.95%' : `${incident.scenario.availability}%`}</strong> |
-                Errors: <strong>{incident.resolved ? '0.05%' : `${incident.scenario.httpErrors}%`}</strong> |
+                Availability: <strong>{systemAvail}%</strong> |
+                p99 Latency: <strong>{systemP99}ms</strong> |
                 RTO: {incident.scenario.rtoMinutes}m
               </div>
             </div>
@@ -496,7 +601,7 @@ ${JSON.stringify(summary, null, 2)}`;
             <div className="sidebar">
               <input
                 className="sidebar-search"
-                placeholder="Search components (e.g. Redis, Argo)..."
+                placeholder="Search components (e.g. Redis, Kafka)..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
               />
@@ -552,6 +657,7 @@ ${JSON.stringify(summary, null, 2)}`;
                 nodes={nodesWithDelete}
                 edges={edges}
                 nodeTypes={nodeTypes}
+                edgeTypes={edgeTypes}
                 onNodesChange={onNodesChange}
                 onEdgesChange={onEdgesChange}
                 onConnect={onConnect}
@@ -584,11 +690,11 @@ ${JSON.stringify(summary, null, 2)}`;
               </ReactFlow>
 
               <div className="canvas-hint">
-                <span>Drag handles to wire</span>
+                <span>Hover wires for protocols &amp; verbs</span>
                 <span>•</span>
-                <span>Click CLI nodes for SSH / kubectl</span>
+                <span>Click nodes for CLI / kubectl</span>
                 <span>•</span>
-                <span>Select &amp; press Delete to remove</span>
+                <span>Switch service dropdown for dedicated architectures</span>
               </div>
             </div>
 
@@ -605,7 +711,7 @@ ${JSON.stringify(summary, null, 2)}`;
             {aiCritique && !selectedNode && (
               <div className="drawer">
                 <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong><Bot size={15} style={{ verticalAlign: 'middle', marginRight: 6, color: '#3b82f6' }} />AI Interviewer Critique</strong>
+                  <strong><Bot size={15} style={{ verticalAlign: 'middle', marginRight: 6, color: '#3b82f6' }} />Staff SRE AI Critique</strong>
                   <button className="btn" onClick={() => setAiCritique('')}>Close</button>
                 </div>
                 <div style={{ padding: 16, fontSize: 13, lineHeight: 1.65, whiteSpace: 'pre-wrap', color: 'var(--text-primary)' }}>

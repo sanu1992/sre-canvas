@@ -14,7 +14,8 @@ export type ScenarioId =
   | 'chat'
   | 'urlshortener'
   | 'llm_rag'
-  | 'k8s_gitops';
+  | 'k8s_gitops'
+  | 'webcrawler';
 
 export interface ScenarioConfig {
   id: ScenarioId;
@@ -145,6 +146,18 @@ export const SCENARIOS: Record<ScenarioId, ScenarioConfig> = {
     serviceName: 'api-deployment',
     summary: 'Bad release v2.4-bad caused CrashLoopBackOff across K8s pods',
   },
+  webcrawler: {
+    id: 'webcrawler',
+    name: 'Hyperscale Web Crawler (Googlebot-style)',
+    severity: 'SEV-1',
+    availability: 59,
+    httpErrors: 41,
+    rtoMinutes: 20,
+    targetKind: 'app',
+    rootCause: 'FD_EXHAUSTION',
+    serviceName: 'fetcher-fleet.service',
+    summary: 'Async DNS resolver socket backlog & open file descriptors exceeded ulimit (EMFILE)',
+  },
 };
 
 export interface IncidentState {
@@ -206,6 +219,26 @@ export function validateArchitecture(
         });
       }
     }
+  } else if (scenarioId === 'webcrawler') {
+    if (!types.has('queue')) {
+      issues.push({ severity: 'error', message: 'Web Crawler requires a URL Frontier (Priority Queue / Kafka) for polite scheduling.' });
+    }
+    if (!types.has('dns')) {
+      issues.push({ severity: 'error', message: 'Web Crawler requires a High-Throughput Async DNS Cache & Resolver.' });
+    }
+    if (!types.has('cache')) {
+      issues.push({ severity: 'error', message: 'Web Crawler requires a Robots.txt & Host Politeness Cache.' });
+    }
+    if (!types.has('db')) {
+      issues.push({ severity: 'error', message: 'Web Crawler requires a Content Deduplication Store (SimHash / Fingerprint DB).' });
+    }
+    if (!types.has('storage')) {
+      issues.push({ severity: 'error', message: 'Web Crawler requires an Object Store (S3/WARC files) for raw document storage.' });
+    }
+    const appNodes = nodes.filter((n) => n.data.kind === 'app');
+    if (appNodes.length < 2) {
+      issues.push({ severity: 'warn', message: 'Scaling gap: Decouple Fetcher Fleet from HTML Parser & Link Extractor workers.' });
+    }
   } else {
     if (!types.has('dns')) {
       issues.push({ severity: 'error', message: 'Missing DNS layer for client resolution.' });
@@ -245,7 +278,7 @@ export function validateArchitecture(
   for (const edge of edges) {
     const src = nodeById.get(edge.source)?.data.kind;
     const tgt = nodeById.get(edge.target)?.data.kind;
-    if (src === 'customer' && (tgt === 'db' || tgt === 'app' || tgt === 'cache' || tgt === 'k8s_pod')) {
+    if (src === 'customer' && (tgt === 'db' || tgt === 'cache' || (tgt === 'app' && scenarioId !== 'webcrawler'))) {
       issues.push({
         severity: 'error',
         message: `Direct wiring violation: Customer -> ${String(tgt).toUpperCase()} bypasses edge/LB/Ingress.`,

@@ -54,8 +54,8 @@ export function MicroTerminal({
     const term = new Terminal({
       cursorBlink: true,
       fontSize: 12,
-      theme: { background: '#020617', foreground: '#e2e8f0' },
-      rows: 17,
+      theme: { background: '#0b1120', foreground: '#e2e8f0' },
+      rows: 18,
     });
 
     term.open(termContainerRef.current);
@@ -97,31 +97,32 @@ export function MicroTerminal({
   const m = getOsMetrics(osState);
   const runningPods = osState.pods.filter((p) => p.status === 'Running').length;
 
+  const pillStyle = (danger: boolean) => ({
+    padding: '6px 8px',
+    background: danger ? '#dc2626' : 'var(--bg-elevated)',
+    color: danger ? '#ffffff' : 'var(--text-primary)',
+    border: '1px solid var(--border-subtle)',
+    borderRadius: 6,
+    fontWeight: 600,
+  });
+
   return (
     <div className="drawer">
-      <div style={{ padding: '10px 14px', borderBottom: '1px solid #1f2937', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div style={{ padding: '10px 14px', borderBottom: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <strong>Micro OS / K8s: {nodeLabel}</strong>
         <button className="btn" onClick={onClose}>Close</button>
       </div>
 
-      <div style={{ padding: '10px 14px', fontSize: 12, fontFamily: 'monospace', borderBottom: '1px solid #1f2937' }}>
+      <div style={{ padding: '10px 14px', fontSize: 12, fontFamily: 'monospace', borderBottom: '1px solid var(--border-subtle)' }}>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 6 }}>
-          <div style={{ padding: 6, background: m.cpuPct > 80 ? '#7f1d1d' : '#1e293b', borderRadius: 4 }}>
-            CPU: {m.cpuPct}%
-          </div>
-          <div style={{ padding: 6, background: m.memPct > 80 ? '#7f1d1d' : '#1e293b', borderRadius: 4 }}>
-            Mem: {m.memPct}%
-          </div>
-          <div style={{ padding: 6, background: m.diskPct > 85 ? '#7f1d1d' : '#1e293b', borderRadius: 4 }}>
-            Disk: {m.diskPct}%
-          </div>
-          <div style={{ padding: 6, background: osState.argoHealth === 'Degraded' ? '#7f1d1d' : '#1e293b', borderRadius: 4 }}>
-            Pods: {runningPods}/{osState.pods.length}
-          </div>
+          <div style={pillStyle(m.cpuPct > 80)}>CPU: {m.cpuPct}%</div>
+          <div style={pillStyle(m.memPct > 80)}>Mem: {m.memPct}%</div>
+          <div style={pillStyle(m.diskPct > 85)}>Disk: {m.diskPct}%</div>
+          <div style={pillStyle(osState.argoHealth === 'Degraded')}>Pods: {runningPods}/{osState.pods.length}</div>
         </div>
 
         <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
-          <span style={{ color: '#94a3b8' }}>OS:</span>
+          <span style={{ color: 'var(--text-muted)' }}>OS:</span>
           <button className="btn btn-danger" style={{ padding: '3px 7px', fontSize: 11 }} onClick={() => triggerChaos('CPU_RUNAWAY')}>CPU</button>
           <button className="btn btn-danger" style={{ padding: '3px 7px', fontSize: 11 }} onClick={() => triggerChaos('MEM_LEAK')}>Mem</button>
           <button className="btn btn-danger" style={{ padding: '3px 7px', fontSize: 11 }} onClick={() => triggerChaos('DISK_FULL')}>Disk</button>
@@ -129,7 +130,7 @@ export function MicroTerminal({
         </div>
 
         <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
-          <span style={{ color: '#60a5fa' }}>K8s:</span>
+          <span style={{ color: '#3b82f6', fontWeight: 700 }}>K8s:</span>
           <button className="btn btn-danger" style={{ padding: '3px 7px', fontSize: 11 }} onClick={() => triggerChaos('CRASHLOOP')}>CrashLoop</button>
           <button className="btn btn-danger" style={{ padding: '3px 7px', fontSize: 11 }} onClick={() => triggerChaos('IMAGE_PULL')}>ImagePull</button>
           <button className="btn btn-danger" style={{ padding: '3px 7px', fontSize: 11 }} onClick={() => triggerChaos('ARGOCD_DRIFT')}>Argo Drift</button>
