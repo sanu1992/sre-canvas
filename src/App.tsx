@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ReactFlow,
   Background,
@@ -19,9 +19,16 @@ import {
   Boxes,
   CheckCircle2,
   Code2,
+  Cpu,
+  Database,
+  GitBranch,
+  Globe,
+  Palette,
   Play,
   Server,
   ShieldAlert,
+  Sparkles,
+  Terminal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -36,6 +43,9 @@ import { askOllama } from './engine/ollamaClient';
 import { MicroTerminal } from './components/MicroTerminal';
 import { PythonLab } from './components/PythonLab';
 
+type ThemeId = 'light' | 'slate' | 'nord' | 'midnight';
+type NodeCategory = 'network' | 'compute' | 'data' | 'cicd' | 'k8s';
+
 interface SreNodeData {
   label: string;
   sub?: string;
@@ -45,16 +55,46 @@ interface SreNodeData {
   onDelete?: (id: string) => void;
 }
 
+const CLI_KINDS = new Set([
+  'app',
+  'mail',
+  'cache',
+  'db',
+  'lb',
+  'k8s_pod',
+  'argocd',
+  'ci_runner',
+  'k8s_ingress',
+]);
+
+function getCategory(kind: string): NodeCategory {
+  if (['customer', 'dns', 'cdn', 'waf', 'lb', 'gateway'].includes(kind)) return 'network';
+  if (['cache', 'queue', 'db', 'storage'].includes(kind)) return 'data';
+  if (['git_repo', 'ci_runner', 'sec_scan', 'registry', 'argocd'].includes(kind)) return 'cicd';
+  if (['k8s_ingress', 'k8s_svc', 'k8s_pod', 'k8s_hpa'].includes(kind)) return 'k8s';
+  return 'compute';
+}
+
+function CategoryIcon({ cat }: { cat: NodeCategory }) {
+  if (cat === 'network') return <Globe size={13} color="#06b6d4" />;
+  if (cat === 'data') return <Database size={13} color="#a855f7" />;
+  if (cat === 'cicd') return <GitBranch size={13} color="#f59e0b" />;
+  if (cat === 'k8s') return <Boxes size={13} color="#10b981" />;
+  return <Cpu size={13} color="#3b82f6" />;
+}
+
 function SreNode({ id, data }: { id: string; data: SreNodeData }) {
-  const cls = data.faulty
-    ? 'sre-node critical-fault'
+  const cat = getCategory(data.kind);
+  const isCli = CLI_KINDS.has(data.kind);
+  const stateCls = data.faulty
+    ? 'critical-fault'
     : data.healthy
-      ? 'sre-node healthy-node'
-      : 'sre-node';
+      ? 'healthy-node'
+      : '';
 
   return (
-    <div className={cls} style={{ position: 'relative' }}>
-      <Handle type="target" position={Position.Top} />
+    <div className={`sre-node cat-${cat} ${stateCls}`} style={{ position: 'relative' }}>
+      <Handle type="target" position={Position.Top} style={{ background: '#64748b' }} />
       <button
         title="Delete node"
         onClick={(e) => {
@@ -63,11 +103,11 @@ function SreNode({ id, data }: { id: string; data: SreNodeData }) {
         }}
         style={{
           position: 'absolute',
-          top: 4,
-          right: 4,
+          top: 6,
+          right: 6,
           background: 'transparent',
           border: 'none',
-          color: '#94a3b8',
+          color: '#64748b',
           cursor: 'pointer',
           padding: 2,
           lineHeight: 1,
@@ -75,46 +115,80 @@ function SreNode({ id, data }: { id: string; data: SreNodeData }) {
       >
         <X size={13} />
       </button>
-      <div style={{ fontWeight: 700, paddingRight: 14 }}>{data.label}</div>
-      {data.sub && <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 2 }}>{data.sub}</div>}
-      <Handle type="source" position={Position.Bottom} />
+
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingRight: 16 }}>
+        <CategoryIcon cat={cat} />
+        <span style={{ fontWeight: 700, fontSize: 13 }}>{data.label}</span>
+      </div>
+      {data.sub && (
+        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3 }}>{data.sub}</div>
+      )}
+      {isCli && (
+        <div className="node-cli-pill">
+          <Terminal size={9} style={{ verticalAlign: 'middle', marginRight: 3 }} />
+          Click for CLI
+        </div>
+      )}
+      <Handle type="source" position={Position.Bottom} style={{ background: '#64748b' }} />
     </div>
   );
 }
 
 const nodeTypes = { sreNode: SreNode };
 
-const PALETTE = [
-  { kind: 'customer', label: 'Customer / Client', sub: 'Browser / Mobile' },
-  { kind: 'dns', label: 'DNS', sub: 'Route53 / CoreDNS' },
-  { kind: 'cdn', label: 'CDN', sub: 'Edge Cache' },
-  { kind: 'waf', label: 'WAF / Rate Limiter', sub: 'DDoS & Throttling' },
-  { kind: 'lb', label: 'Load Balancer', sub: 'Nginx / HAProxy' },
-  { kind: 'gateway', label: 'API Gateway', sub: 'Auth & Routing' },
-  { kind: 'app', label: 'App Instance', sub: 'Port 8080 (Click to SSH)' },
-  { kind: 'mail', label: 'Mail Server', sub: 'SMTP/IMAP (Click to SSH)' },
-  { kind: 'cache', label: 'Redis Cache', sub: 'In-Memory (Click to SSH)' },
-  { kind: 'queue', label: 'Message Queue', sub: 'Kafka / RabbitMQ' },
-  { kind: 'db', label: 'Primary Database', sub: 'Postgres / Vector DB' },
-  { kind: 'storage', label: 'Object Storage', sub: 'S3 / MinIO' },
-  { kind: 'git_repo', label: 'Git Repo', sub: 'App & GitOps Manifests' },
-  { kind: 'ci_runner', label: 'CI Runner', sub: 'GitHub Actions / GitLab' },
-  { kind: 'sec_scan', label: 'Security Scanner', sub: 'Trivy / SAST / SBOM' },
-  { kind: 'registry', label: 'Container Registry', sub: 'Docker / GHCR / ECR' },
-  { kind: 'argocd', label: 'ArgoCD', sub: 'GitOps Pull (Click CLI)' },
-  { kind: 'k8s_ingress', label: 'K8s Ingress', sub: 'NGINX / Gateway API' },
-  { kind: 'k8s_svc', label: 'K8s Service', sub: 'ClusterIP / LoadBalancer' },
-  { kind: 'k8s_pod', label: 'K8s Deployment', sub: 'Pods (Click kubectl)' },
-  { kind: 'k8s_hpa', label: 'K8s HPA / KEDA', sub: 'Autoscaler' },
+const PALETTE_GROUPS: {
+  title: string;
+  color: string;
+  items: { kind: string; label: string; sub: string }[];
+}[] = [
+  {
+    title: 'Edge & Network',
+    color: '#06b6d4',
+    items: [
+      { kind: 'customer', label: 'Customer / Client', sub: 'Browser / Mobile' },
+      { kind: 'dns', label: 'DNS', sub: 'Route53 / CoreDNS' },
+      { kind: 'cdn', label: 'CDN', sub: 'Edge Cache' },
+      { kind: 'waf', label: 'WAF / Rate Limiter', sub: 'DDoS & Throttling' },
+      { kind: 'lb', label: 'Load Balancer', sub: 'Nginx / HAProxy' },
+      { kind: 'gateway', label: 'API Gateway', sub: 'Auth & Routing' },
+    ],
+  },
+  {
+    title: 'Compute & Data',
+    color: '#a855f7',
+    items: [
+      { kind: 'app', label: 'App Instance', sub: 'Port 8080' },
+      { kind: 'mail', label: 'Mail Server', sub: 'SMTP / IMAP' },
+      { kind: 'cache', label: 'Redis Cache', sub: 'In-Memory Store' },
+      { kind: 'queue', label: 'Message Queue', sub: 'Kafka / RabbitMQ' },
+      { kind: 'db', label: 'Primary Database', sub: 'Postgres / Vector DB' },
+      { kind: 'storage', label: 'Object Storage', sub: 'S3 / MinIO' },
+    ],
+  },
+  {
+    title: 'Kubernetes & GitOps CI/CD',
+    color: '#10b981',
+    items: [
+      { kind: 'git_repo', label: 'Git Repo', sub: 'Source & Manifests' },
+      { kind: 'ci_runner', label: 'CI Runner', sub: 'GitHub Actions / GitLab' },
+      { kind: 'sec_scan', label: 'Security Scanner', sub: 'Trivy / SAST / SBOM' },
+      { kind: 'registry', label: 'Container Registry', sub: 'Docker / GHCR / ECR' },
+      { kind: 'argocd', label: 'ArgoCD', sub: 'GitOps Reconciler' },
+      { kind: 'k8s_ingress', label: 'K8s Ingress', sub: 'NGINX / Gateway API' },
+      { kind: 'k8s_svc', label: 'K8s Service', sub: 'ClusterIP / LB' },
+      { kind: 'k8s_pod', label: 'K8s Deployment', sub: 'Pods Workload' },
+      { kind: 'k8s_hpa', label: 'K8s HPA / KEDA', sub: 'Autoscaler' },
+    ],
+  },
 ];
 
 const initialNodes: Node[] = [
-  { id: 'cust', type: 'sreNode', position: { x: 250, y: 20 }, data: { label: 'Customer', kind: 'customer' } },
-  { id: 'dns', type: 'sreNode', position: { x: 250, y: 110 }, data: { label: 'DNS', sub: 'Route53 / CoreDNS', kind: 'dns' } },
-  { id: 'lb', type: 'sreNode', position: { x: 250, y: 200 }, data: { label: 'Load Balancer', sub: 'L7 Reverse Proxy', kind: 'lb' } },
-  { id: 'app-1', type: 'sreNode', position: { x: 110, y: 310 }, data: { label: 'Instance 01', sub: 'App :8080 (Click to SSH)', kind: 'app' } },
-  { id: 'app-2', type: 'sreNode', position: { x: 390, y: 310 }, data: { label: 'Instance 02', sub: 'App :8080 (Click to SSH)', kind: 'app' } },
-  { id: 'db', type: 'sreNode', position: { x: 250, y: 430 }, data: { label: 'Backend Services', sub: 'DB / Storage / API', kind: 'db' } },
+  { id: 'cust', type: 'sreNode', position: { x: 260, y: 20 }, data: { label: 'Customer', sub: 'HTTPS Client', kind: 'customer' } },
+  { id: 'dns', type: 'sreNode', position: { x: 260, y: 115 }, data: { label: 'DNS', sub: 'Route53 / CoreDNS', kind: 'dns' } },
+  { id: 'lb', type: 'sreNode', position: { x: 260, y: 215 }, data: { label: 'Load Balancer', sub: 'L7 Reverse Proxy', kind: 'lb' } },
+  { id: 'app-1', type: 'sreNode', position: { x: 100, y: 340 }, data: { label: 'Instance 01', sub: 'App :8080', kind: 'app' } },
+  { id: 'app-2', type: 'sreNode', position: { x: 420, y: 340 }, data: { label: 'Instance 02', sub: 'App :8080', kind: 'app' } },
+  { id: 'db', type: 'sreNode', position: { x: 260, y: 475 }, data: { label: 'Backend Services', sub: 'Primary DB / Storage', kind: 'db' } },
 ];
 
 const initialEdges: Edge[] = [
@@ -127,16 +201,16 @@ const initialEdges: Edge[] = [
 ];
 
 const K8S_GITOPS_NODES: Node[] = [
-  { id: 'git', type: 'sreNode', position: { x: 40, y: 30 }, data: { label: 'Git Repo', sub: 'Source + Helm/YAML', kind: 'git_repo' } },
-  { id: 'ci', type: 'sreNode', position: { x: 40, y: 125 }, data: { label: 'CI Runner', sub: 'Build & Test', kind: 'ci_runner' } },
-  { id: 'trivy', type: 'sreNode', position: { x: 40, y: 220 }, data: { label: 'Trivy Scanner', sub: 'CVE & Image Sign', kind: 'sec_scan' } },
-  { id: 'reg', type: 'sreNode', position: { x: 40, y: 315 }, data: { label: 'Docker Registry', sub: 'OCI Images', kind: 'registry' } },
-  { id: 'argo', type: 'sreNode', position: { x: 260, y: 220 }, data: { label: 'ArgoCD', sub: 'GitOps Pull (Click CLI)', kind: 'argocd' } },
-  { id: 'cust', type: 'sreNode', position: { x: 490, y: 30 }, data: { label: 'Customer', sub: 'HTTPS Traffic', kind: 'customer' } },
-  { id: 'ing', type: 'sreNode', position: { x: 490, y: 125 }, data: { label: 'K8s Ingress', sub: 'TLS & Routing', kind: 'k8s_ingress' } },
-  { id: 'svc', type: 'sreNode', position: { x: 490, y: 220 }, data: { label: 'K8s Service', sub: 'ClusterIP :8080', kind: 'k8s_svc' } },
-  { id: 'pod', type: 'sreNode', position: { x: 490, y: 315 }, data: { label: 'K8s Deployment', sub: '3x Pods (Click kubectl)', kind: 'k8s_pod' } },
-  { id: 'hpa', type: 'sreNode', position: { x: 700, y: 315 }, data: { label: 'HPA / KEDA', sub: 'Auto-Scale Pods', kind: 'k8s_hpa' } },
+  { id: 'git', type: 'sreNode', position: { x: 30, y: 25 }, data: { label: 'Git Repo', sub: 'Source + Helm/YAML', kind: 'git_repo' } },
+  { id: 'ci', type: 'sreNode', position: { x: 30, y: 135 }, data: { label: 'CI Runner', sub: 'Build & Test', kind: 'ci_runner' } },
+  { id: 'trivy', type: 'sreNode', position: { x: 30, y: 255 }, data: { label: 'Trivy Scanner', sub: 'CVE & Image Sign', kind: 'sec_scan' } },
+  { id: 'reg', type: 'sreNode', position: { x: 30, y: 365 }, data: { label: 'Docker Registry', sub: 'OCI Images', kind: 'registry' } },
+  { id: 'argo', type: 'sreNode', position: { x: 270, y: 235 }, data: { label: 'ArgoCD', sub: 'GitOps Pull Sync', kind: 'argocd' } },
+  { id: 'cust', type: 'sreNode', position: { x: 520, y: 25 }, data: { label: 'Customer', sub: 'HTTPS Traffic', kind: 'customer' } },
+  { id: 'ing', type: 'sreNode', position: { x: 520, y: 135 }, data: { label: 'K8s Ingress', sub: 'TLS & Routing', kind: 'k8s_ingress' } },
+  { id: 'svc', type: 'sreNode', position: { x: 520, y: 255 }, data: { label: 'K8s Service', sub: 'ClusterIP :8080', kind: 'k8s_svc' } },
+  { id: 'pod', type: 'sreNode', position: { x: 520, y: 365 }, data: { label: 'K8s Deployment', sub: '3x Replicas', kind: 'k8s_pod' } },
+  { id: 'hpa', type: 'sreNode', position: { x: 740, y: 365 }, data: { label: 'HPA / KEDA', sub: 'Auto-Scale Pods', kind: 'k8s_hpa' } },
 ];
 
 const K8S_GITOPS_EDGES: Edge[] = [
@@ -153,9 +227,14 @@ const K8S_GITOPS_EDGES: Edge[] = [
 ];
 
 export default function App() {
+  const [theme, setTheme] = useState<ThemeId>(() => {
+    const saved = localStorage.getItem('sre-canvas-theme') as ThemeId | null;
+    return saved || 'slate';
+  });
   const [activeTab, setActiveTab] = useState<'canvas' | 'python'>('canvas');
   const [ollamaModel, setOllamaModel] = useState<string>('qwen3-vl-16k');
   const [scenarioId, setScenarioId] = useState<ScenarioId>('payment');
+  const [searchTerm, setSearchTerm] = useState('');
   const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
   const [apiCritical, setApiCritical] = useState(true);
@@ -170,6 +249,11 @@ export default function App() {
     scenario: SCENARIOS.payment,
     faultyNodeId: null,
   });
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('sre-canvas-theme', theme);
+  }, [theme]);
 
   const deleteNodeById = useCallback(
     (id: string) => {
@@ -299,17 +383,20 @@ ${JSON.stringify(summary, null, 2)}`;
     <div className="app-layout">
       <div className="topbar">
         <div className="topbar-title">
-          <Server size={18} color="#60a5fa" />
-          SRE-Canvas
-          <div style={{ display: 'flex', gap: 6, marginLeft: 10 }}>
+          <div className="brand-badge">
+            <Server size={16} color="#3b82f6" />
+            SRE-Canvas
+          </div>
+
+          <div className="tab-group">
             <button
-              className={`btn ${activeTab === 'canvas' ? 'btn-primary' : ''}`}
+              className={`btn ${activeTab === 'canvas' ? 'btn-primary' : 'btn-ghost'}`}
               onClick={() => setActiveTab('canvas')}
             >
-              <Server size={14} /> HLD &amp; K8s
+              <Boxes size={14} /> HLD &amp; K8s Lab
             </button>
             <button
-              className={`btn ${activeTab === 'python' ? 'btn-primary' : ''}`}
+              className={`btn ${activeTab === 'python' ? 'btn-primary' : 'btn-ghost'}`}
               onClick={() => setActiveTab('python')}
             >
               <Code2 size={14} /> Python Lab
@@ -318,35 +405,36 @@ ${JSON.stringify(summary, null, 2)}`;
         </div>
 
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <Palette size={13} color="var(--text-muted)" />
+            <select
+              className="topbar-select"
+              value={theme}
+              onChange={(e) => setTheme(e.target.value as ThemeId)}
+              title="Switch Theme"
+            >
+              <option value="light">Light</option>
+              <option value="slate">Slate</option>
+              <option value="nord">Nord</option>
+              <option value="midnight">Midnight</option>
+            </select>
+          </div>
+
           <input
+            className="topbar-input"
             value={ollamaModel}
             onChange={(e) => setOllamaModel(e.target.value)}
             title="Local Ollama Model Name"
             placeholder="Ollama model"
-            style={{
-              width: 115,
-              background: '#0f172a',
-              color: '#93c5fd',
-              border: '1px solid #374151',
-              borderRadius: 6,
-              padding: '5px 7px',
-              fontSize: 12,
-            }}
+            style={{ width: 105 }}
           />
 
           {activeTab === 'canvas' && (
             <>
               <select
+                className="topbar-select"
                 value={scenarioId}
                 onChange={(e) => setScenarioId(e.target.value as ScenarioId)}
-                style={{
-                  background: '#1f2937',
-                  color: '#f3f4f6',
-                  border: '1px solid #374151',
-                  borderRadius: 6,
-                  padding: '5px 7px',
-                  fontSize: 12,
-                }}
               >
                 {Object.values(SCENARIOS).map((s) => (
                   <option key={s.id} value={s.id}>
@@ -355,9 +443,9 @@ ${JSON.stringify(summary, null, 2)}`;
                 ))}
               </select>
               <button className="btn" onClick={loadK8sTemplate} title="Load full CI/CD + ArgoCD + K8s template">
-                <Boxes size={13} /> K8s GitOps
+                <Sparkles size={13} color="#10b981" /> K8s GitOps
               </button>
-              <label style={{ fontSize: 12, display: 'flex', gap: 4, alignItems: 'center' }}>
+              <label style={{ fontSize: 12, display: 'flex', gap: 4, alignItems: 'center', color: 'var(--text-primary)' }}>
                 <input
                   type="checkbox"
                   checked={apiCritical}
@@ -365,14 +453,14 @@ ${JSON.stringify(summary, null, 2)}`;
                 />
                 Critical
               </label>
-              <button className="btn" onClick={clearCanvas}>
-                <Trash2 size={13} /> Clear
+              <button className="btn" onClick={clearCanvas} title="Clear board">
+                <Trash2 size={13} />
               </button>
               <button className="btn btn-primary" onClick={runValidation}>
                 <Play size={13} /> Validate
               </button>
               <button className="btn" disabled={critiquing} onClick={critiqueDesign}>
-                <Bot size={13} /> AI
+                <Bot size={13} color="#3b82f6" /> AI
               </button>
               <button className="btn btn-danger" onClick={injectIncident}>
                 <ShieldAlert size={13} /> {SCENARIOS[scenarioId].severity}
@@ -406,16 +494,40 @@ ${JSON.stringify(summary, null, 2)}`;
 
           <div className="workspace">
             <div className="sidebar">
-              <div style={{ fontSize: 12, fontWeight: 700, color: '#94a3b8' }}>ADD COMPONENTS</div>
-              {PALETTE.map((item) => (
-                <div
-                  key={item.kind}
-                  className="palette-item"
-                  onClick={() => addNodeFromPalette(item.kind, item.label, item.sub)}
-                >
-                  + {item.label}
-                </div>
-              ))}
+              <input
+                className="sidebar-search"
+                placeholder="Search components (e.g. Redis, Argo)..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+              />
+
+              {PALETTE_GROUPS.map((group) => {
+                const filtered = group.items.filter(
+                  (i) =>
+                    i.label.toLowerCase().includes(searchTerm.toLowerCase()) ||
+                    i.sub.toLowerCase().includes(searchTerm.toLowerCase())
+                );
+                if (filtered.length === 0) return null;
+
+                return (
+                  <div key={group.title} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div className="palette-section-title">
+                      <span className="palette-dot" style={{ background: group.color }} />
+                      {group.title}
+                    </div>
+                    {filtered.map((item) => (
+                      <div
+                        key={item.kind}
+                        className="palette-item"
+                        onClick={() => addNodeFromPalette(item.kind, item.label, item.sub)}
+                      >
+                        <span>{item.label}</span>
+                        <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>+ Add</span>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })}
 
               {issues.length > 0 && (
                 <div className="validation-box">
@@ -425,7 +537,7 @@ ${JSON.stringify(summary, null, 2)}`;
                       key={idx}
                       style={{
                         marginTop: 6,
-                        color: iss.severity === 'error' ? '#f87171' : '#4ade80',
+                        color: iss.severity === 'error' ? '#ef4444' : '#10b981',
                       }}
                     >
                       • {iss.message}
@@ -445,18 +557,39 @@ ${JSON.stringify(summary, null, 2)}`;
                 onConnect={onConnect}
                 deleteKeyCode={['Backspace', 'Delete']}
                 onNodeClick={(_, node) => {
-                  const cliKinds = new Set(['app', 'mail', 'cache', 'db', 'lb', 'k8s_pod', 'argocd', 'ci_runner', 'k8s_ingress']);
-                  if (cliKinds.has(String(node.data.kind))) {
+                  if (CLI_KINDS.has(String(node.data.kind))) {
                     setAiCritique('');
                     setSelectedNode(node);
                   }
                 }}
                 fitView
               >
-                <Background color="#1e293b" gap={18} />
+                <Background
+                  color={theme === 'light' ? 'rgba(15, 23, 42, 0.16)' : 'rgba(148, 163, 184, 0.18)'}
+                  gap={20}
+                  size={1.2}
+                />
                 <Controls />
-                <MiniMap />
+                <MiniMap
+                  nodeColor={(n) => {
+                    if (n.data?.faulty) return '#ef4444';
+                    const cat = getCategory(String(n.data?.kind));
+                    if (cat === 'network') return '#06b6d4';
+                    if (cat === 'data') return '#a855f7';
+                    if (cat === 'cicd') return '#f59e0b';
+                    if (cat === 'k8s') return '#10b981';
+                    return '#3b82f6';
+                  }}
+                />
               </ReactFlow>
+
+              <div className="canvas-hint">
+                <span>Drag handles to wire</span>
+                <span>•</span>
+                <span>Click CLI nodes for SSH / kubectl</span>
+                <span>•</span>
+                <span>Select &amp; press Delete to remove</span>
+              </div>
             </div>
 
             {selectedNode && (
@@ -471,11 +604,11 @@ ${JSON.stringify(summary, null, 2)}`;
 
             {aiCritique && !selectedNode && (
               <div className="drawer">
-                <div style={{ padding: '12px 16px', borderBottom: '1px solid #1f2937', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong><Bot size={15} style={{ verticalAlign: 'middle', marginRight: 6 }} />AI Interviewer Critique</strong>
+                <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <strong><Bot size={15} style={{ verticalAlign: 'middle', marginRight: 6, color: '#3b82f6' }} />AI Interviewer Critique</strong>
                   <button className="btn" onClick={() => setAiCritique('')}>Close</button>
                 </div>
-                <div style={{ padding: 16, fontSize: 13, lineHeight: 1.6, whiteSpace: 'pre-wrap', color: '#e2e8f0' }}>
+                <div style={{ padding: 16, fontSize: 13, lineHeight: 1.65, whiteSpace: 'pre-wrap', color: 'var(--text-primary)' }}>
                   {aiCritique}
                 </div>
               </div>
