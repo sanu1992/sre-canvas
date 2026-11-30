@@ -16,6 +16,7 @@ import {
 import {
   AlertTriangle,
   Bot,
+  Boxes,
   CheckCircle2,
   Code2,
   Play,
@@ -96,6 +97,15 @@ const PALETTE = [
   { kind: 'queue', label: 'Message Queue', sub: 'Kafka / RabbitMQ' },
   { kind: 'db', label: 'Primary Database', sub: 'Postgres / Vector DB' },
   { kind: 'storage', label: 'Object Storage', sub: 'S3 / MinIO' },
+  { kind: 'git_repo', label: 'Git Repo', sub: 'App & GitOps Manifests' },
+  { kind: 'ci_runner', label: 'CI Runner', sub: 'GitHub Actions / GitLab' },
+  { kind: 'sec_scan', label: 'Security Scanner', sub: 'Trivy / SAST / SBOM' },
+  { kind: 'registry', label: 'Container Registry', sub: 'Docker / GHCR / ECR' },
+  { kind: 'argocd', label: 'ArgoCD', sub: 'GitOps Pull (Click CLI)' },
+  { kind: 'k8s_ingress', label: 'K8s Ingress', sub: 'NGINX / Gateway API' },
+  { kind: 'k8s_svc', label: 'K8s Service', sub: 'ClusterIP / LoadBalancer' },
+  { kind: 'k8s_pod', label: 'K8s Deployment', sub: 'Pods (Click kubectl)' },
+  { kind: 'k8s_hpa', label: 'K8s HPA / KEDA', sub: 'Autoscaler' },
 ];
 
 const initialNodes: Node[] = [
@@ -114,6 +124,32 @@ const initialEdges: Edge[] = [
   { id: 'e4', source: 'lb', target: 'app-2', animated: true },
   { id: 'e5', source: 'app-1', target: 'db' },
   { id: 'e6', source: 'app-2', target: 'db' },
+];
+
+const K8S_GITOPS_NODES: Node[] = [
+  { id: 'git', type: 'sreNode', position: { x: 40, y: 30 }, data: { label: 'Git Repo', sub: 'Source + Helm/YAML', kind: 'git_repo' } },
+  { id: 'ci', type: 'sreNode', position: { x: 40, y: 125 }, data: { label: 'CI Runner', sub: 'Build & Test', kind: 'ci_runner' } },
+  { id: 'trivy', type: 'sreNode', position: { x: 40, y: 220 }, data: { label: 'Trivy Scanner', sub: 'CVE & Image Sign', kind: 'sec_scan' } },
+  { id: 'reg', type: 'sreNode', position: { x: 40, y: 315 }, data: { label: 'Docker Registry', sub: 'OCI Images', kind: 'registry' } },
+  { id: 'argo', type: 'sreNode', position: { x: 260, y: 220 }, data: { label: 'ArgoCD', sub: 'GitOps Pull (Click CLI)', kind: 'argocd' } },
+  { id: 'cust', type: 'sreNode', position: { x: 490, y: 30 }, data: { label: 'Customer', sub: 'HTTPS Traffic', kind: 'customer' } },
+  { id: 'ing', type: 'sreNode', position: { x: 490, y: 125 }, data: { label: 'K8s Ingress', sub: 'TLS & Routing', kind: 'k8s_ingress' } },
+  { id: 'svc', type: 'sreNode', position: { x: 490, y: 220 }, data: { label: 'K8s Service', sub: 'ClusterIP :8080', kind: 'k8s_svc' } },
+  { id: 'pod', type: 'sreNode', position: { x: 490, y: 315 }, data: { label: 'K8s Deployment', sub: '3x Pods (Click kubectl)', kind: 'k8s_pod' } },
+  { id: 'hpa', type: 'sreNode', position: { x: 700, y: 315 }, data: { label: 'HPA / KEDA', sub: 'Auto-Scale Pods', kind: 'k8s_hpa' } },
+];
+
+const K8S_GITOPS_EDGES: Edge[] = [
+  { id: 'ke1', source: 'git', target: 'ci', animated: true },
+  { id: 'ke2', source: 'ci', target: 'trivy', animated: true },
+  { id: 'ke3', source: 'trivy', target: 'reg', animated: true },
+  { id: 'ke4', source: 'git', target: 'argo', animated: true },
+  { id: 'ke5', source: 'reg', target: 'pod', animated: true },
+  { id: 'ke6', source: 'argo', target: 'pod', animated: true },
+  { id: 'ke7', source: 'cust', target: 'ing', animated: true },
+  { id: 'ke8', source: 'ing', target: 'svc', animated: true },
+  { id: 'ke9', source: 'svc', target: 'pod', animated: true },
+  { id: 'ke10', source: 'hpa', target: 'pod' },
 ];
 
 export default function App() {
@@ -167,6 +203,21 @@ export default function App() {
     ]);
   };
 
+  const loadK8sTemplate = () => {
+    setScenarioId('k8s_gitops');
+    setNodes(K8S_GITOPS_NODES);
+    setEdges(K8S_GITOPS_EDGES);
+    setIssues([]);
+    setSelectedNode(null);
+    setAiCritique('');
+    setIncident({
+      active: false,
+      resolved: false,
+      scenario: SCENARIOS.k8s_gitops,
+      faultyNodeId: null,
+    });
+  };
+
   const clearCanvas = () => {
     setNodes([]);
     setEdges([]);
@@ -193,10 +244,10 @@ export default function App() {
     };
 
     const prompt = `You are a Principal SRE / System Design interviewer at Google/Amazon.
-Critique this candidate's HLD architecture for "${summary.service}" (Critical Availability: ${apiCritical}).
+Critique this candidate's HLD/Kubernetes architecture for "${summary.service}" (Critical Availability: ${apiCritical}).
 Give:
 1. Score out of 10
-2. Top 2 Single Points of Failure or scaling bottlenecks
+2. Top 2 Single Points of Failure, GitOps risks, or scaling bottlenecks
 3. One concrete architectural improvement
 
 Architecture JSON:
@@ -211,7 +262,7 @@ ${JSON.stringify(summary, null, 2)}`;
     const cfg = SCENARIOS[scenarioId];
     const target =
       nodes.find((n) => n.data.kind === cfg.targetKind) ||
-      nodes.find((n) => n.data.kind === 'app') ||
+      nodes.find((n) => n.data.kind === 'k8s_pod' || n.data.kind === 'app') ||
       nodes[nodes.length - 1];
 
     if (!target) {
@@ -255,7 +306,7 @@ ${JSON.stringify(summary, null, 2)}`;
               className={`btn ${activeTab === 'canvas' ? 'btn-primary' : ''}`}
               onClick={() => setActiveTab('canvas')}
             >
-              <Server size={14} /> HLD &amp; SRE
+              <Server size={14} /> HLD &amp; K8s
             </button>
             <button
               className={`btn ${activeTab === 'python' ? 'btn-primary' : ''}`}
@@ -266,19 +317,19 @@ ${JSON.stringify(summary, null, 2)}`;
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
           <input
             value={ollamaModel}
             onChange={(e) => setOllamaModel(e.target.value)}
             title="Local Ollama Model Name"
             placeholder="Ollama model"
             style={{
-              width: 130,
+              width: 115,
               background: '#0f172a',
               color: '#93c5fd',
               border: '1px solid #374151',
               borderRadius: 6,
-              padding: '5px 8px',
+              padding: '5px 7px',
               fontSize: 12,
             }}
           />
@@ -293,7 +344,7 @@ ${JSON.stringify(summary, null, 2)}`;
                   color: '#f3f4f6',
                   border: '1px solid #374151',
                   borderRadius: 6,
-                  padding: '5px 8px',
+                  padding: '5px 7px',
                   fontSize: 12,
                 }}
               >
@@ -303,6 +354,9 @@ ${JSON.stringify(summary, null, 2)}`;
                   </option>
                 ))}
               </select>
+              <button className="btn" onClick={loadK8sTemplate} title="Load full CI/CD + ArgoCD + K8s template">
+                <Boxes size={13} /> K8s GitOps
+              </button>
               <label style={{ fontSize: 12, display: 'flex', gap: 4, alignItems: 'center' }}>
                 <input
                   type="checkbox"
@@ -318,7 +372,7 @@ ${JSON.stringify(summary, null, 2)}`;
                 <Play size={13} /> Validate
               </button>
               <button className="btn" disabled={critiquing} onClick={critiqueDesign}>
-                <Bot size={13} /> AI Critique
+                <Bot size={13} /> AI
               </button>
               <button className="btn btn-danger" onClick={injectIncident}>
                 <ShieldAlert size={13} /> {SCENARIOS[scenarioId].severity}
@@ -391,8 +445,8 @@ ${JSON.stringify(summary, null, 2)}`;
                 onConnect={onConnect}
                 deleteKeyCode={['Backspace', 'Delete']}
                 onNodeClick={(_, node) => {
-                  const sshKinds = new Set(['app', 'mail', 'cache', 'db', 'lb']);
-                  if (sshKinds.has(String(node.data.kind))) {
+                  const cliKinds = new Set(['app', 'mail', 'cache', 'db', 'lb', 'k8s_pod', 'argocd', 'ci_runner', 'k8s_ingress']);
+                  if (cliKinds.has(String(node.data.kind))) {
                     setAiCritique('');
                     setSelectedNode(node);
                   }

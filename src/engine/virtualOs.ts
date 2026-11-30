@@ -1,4 +1,12 @@
-export type ChaosFault = 'NONE' | 'CPU_RUNAWAY' | 'MEM_LEAK' | 'DISK_FULL' | 'FD_EXHAUSTION';
+export type ChaosFault =
+  | 'NONE'
+  | 'CPU_RUNAWAY'
+  | 'MEM_LEAK'
+  | 'DISK_FULL'
+  | 'FD_EXHAUSTION'
+  | 'CRASHLOOP'
+  | 'IMAGE_PULL'
+  | 'ARGOCD_DRIFT';
 
 export interface OsProcess {
   pid: number;
@@ -19,6 +27,16 @@ export interface OsFile {
   sizeMb: number;
 }
 
+export interface K8sPod {
+  name: string;
+  ready: string;
+  status: 'Running' | 'CrashLoopBackOff' | 'ImagePullBackOff' | 'OOMKilled';
+  restarts: number;
+  image: string;
+  cpu: string;
+  mem: string;
+}
+
 export interface VirtualOsState {
   hostname: string;
   serviceName: string;
@@ -29,6 +47,9 @@ export interface VirtualOsState {
   files: OsFile[];
   logs: string[];
   dmesg: string[];
+  pods: K8sPod[];
+  argoSync: 'Synced' | 'OutOfSync';
+  argoHealth: 'Healthy' | 'Degraded';
   activeFault: ChaosFault;
 }
 
@@ -59,6 +80,13 @@ export function createInitialOsState(hostname: string, serviceName: string): Vir
       '[    0.000000] Linux version 6.6.14-sre (gcc 13.2.0)',
       '[   12.410211] eth0: link becomes ready',
     ],
+    pods: [
+      { name: 'api-deploy-7d9f8b-x1a2', ready: '1/1', status: 'Running', restarts: 0, image: 'registry.local/api:v2.3', cpu: '110m', mem: '240Mi' },
+      { name: 'api-deploy-7d9f8b-k9p4', ready: '1/1', status: 'Running', restarts: 0, image: 'registry.local/api:v2.3', cpu: '105m', mem: '235Mi' },
+      { name: 'api-deploy-7d9f8b-m3q8', ready: '1/1', status: 'Running', restarts: 0, image: 'registry.local/api:v2.3', cpu: '112m', mem: '242Mi' },
+    ],
+    argoSync: 'Synced',
+    argoHealth: 'Healthy',
     activeFault: 'NONE',
   };
 }
@@ -125,22 +153,53 @@ export function injectOsFault(state: VirtualOsState, fault: ChaosFault): Virtual
     return fresh;
   }
 
+  if (fault === 'CRASHLOOP') {
+    fresh.activeFault = 'CRASHLOOP';
+    fresh.argoHealth = 'Degraded';
+    fresh.pods = fresh.pods.map((pod, idx) =>
+      idx === 0
+        ? { ...pod, ready: '0/1', status: 'CrashLoopBackOff', restarts: 7, image: 'registry.local/api:v2.4-bad' }
+        : pod
+    );
+    fresh.logs.push('FATAL panic: missing env var DB_POOL_SECRET in release v2.4-bad (exit code 1)');
+    return fresh;
+  }
+
+  if (fault === 'IMAGE_PULL') {
+    fresh.activeFault = 'IMAGE_PULL';
+    fresh.argoHealth = 'Degraded';
+    fresh.pods = fresh.pods.map((pod, idx) =>
+      idx === 1
+        ? { ...pod, ready: '0/1', status: 'ImagePullBackOff', restarts: 0, image: 'registry.local/api:v2.5-missing' }
+        : pod
+    );
+    fresh.logs.push('ERROR kubelet: Failed to pull image "registry.local/api:v2.5-missing": manifest unknown');
+    return fresh;
+  }
+
+  if (fault === 'ARGOCD_DRIFT') {
+    fresh.activeFault = 'ARGOCD_DRIFT';
+    fresh.argoSync = 'OutOfSync';
+    fresh.argoHealth = 'Degraded';
+    fresh.pods = [fresh.pods[0]]; // Drifted from 3 replicas down to 1
+    fresh.logs.push('WARN  argocd: Live cluster replicas=1 drifted from GitOps desired replicas=3');
+    return fresh;
+  }
+
   return fresh;
 }
 
 function isFaultResolved(state: VirtualOsState): boolean {
   const m = getOsMetrics(state);
-  if (state.activeFault === 'CPU_RUNAWAY') {
-    return !state.processes.some((p) => p.pid === 9104);
+  if (state.activeFault === 'CPU_RUNAWAY') return !state.processes.some((p) => p.pid === 9104);
+  if (state.activeFault === 'MEM_LEAK') return m.memPct < 60;
+  if (state.activeFault === 'DISK_FULL') return m.diskPct < 85;
+  if (state.activeFault === 'FD_EXHAUSTION') return (m.appProc?.openFiles ?? 0) < (m.appProc?.maxFiles ?? 65535);
+  if (state.activeFault === 'CRASHLOOP' || state.activeFault === 'IMAGE_PULL') {
+    return state.pods.every((p) => p.status === 'Running');
   }
-  if (state.activeFault === 'MEM_LEAK') {
-    return m.memPct < 60;
-  }
-  if (state.activeFault === 'DISK_FULL') {
-    return m.diskPct < 85;
-  }
-  if (state.activeFault === 'FD_EXHAUSTION') {
-    return (m.appProc?.openFiles ?? 0) < (m.appProc?.maxFiles ?? 65535);
+  if (state.activeFault === 'ARGOCD_DRIFT') {
+    return state.argoSync === 'Synced' && state.pods.length >= 3;
   }
   return true;
 }
@@ -157,26 +216,25 @@ export function executeOsCommand(
     files: state.files.map((f) => ({ ...f })),
     logs: [...state.logs],
     dmesg: [...state.dmesg],
+    pods: state.pods.map((p) => ({ ...p })),
   };
 
   if (!cmd) return { output: [], nextState: next, justResolved: false };
 
   if (cmd === 'help') {
-    out.push('\x1b[33mInspection Commands:\x1b[0m');
-    out.push('  top                        - Live CPU/Mem summary & top PIDs');
-    out.push('  ps aux | ps -efL           - Processes, PIDs, PPIDs & thread counts');
-    out.push('  free -m                    - Memory usage in MB');
-    out.push('  df -h                      - Disk usage');
-    out.push('  du -sh /var/*              - Find large files/logs');
-    out.push('  lsof                       - Open file descriptors vs ulimit');
-    out.push('  ss -tulpn                  - Listening sockets & SYN backlog');
-    out.push('  journalctl | dmesg         - Service & kernel logs');
-    out.push('  systemctl status           - Check systemd unit state');
-    out.push('\x1b[33mRemediation Commands:\x1b[0m');
-    out.push('  kill -9 <PID>              - Terminate runaway process');
-    out.push('  truncate -s 0 <filepath>   - Free disk space without breaking FD');
-    out.push('  ulimit -n 65535            - Raise open-file descriptor limit');
-    out.push('  systemctl restart          - Restart service cleanly');
+    out.push('\x1b[33mLinux OS Commands:\x1b[0m');
+    out.push('  top | ps -efL | free -m | df -h | du -sh /var/*');
+    out.push('  lsof | ss -tulpn | journalctl | dmesg | systemctl status');
+    out.push('  kill -9 <PID> | truncate -s 0 <path> | ulimit -n 65535 | systemctl restart');
+    out.push('\x1b[36mKubernetes & ArgoCD Commands:\x1b[0m');
+    out.push('  kubectl get pods           - List pods, status & restarts');
+    out.push('  kubectl describe pod       - Inspect pod events & failing image');
+    out.push('  kubectl logs               - View container crash logs');
+    out.push('  kubectl top pods           - Pod CPU/Memory usage');
+    out.push('  kubectl rollout undo       - Rollback bad deployment to v2.3');
+    out.push('  argocd app list            - Check GitOps Sync & Health status');
+    out.push('  argocd app diff            - Show live vs Git drift');
+    out.push('  argocd app sync            - Reconcile cluster with GitOps repo');
   } else if (cmd === 'top') {
     const m = getOsMetrics(next);
     out.push(`top - up 14 days | Tasks: ${next.processes.length} total | CPU: ${m.cpuPct}% | Mem: ${m.usedMemMb}/${next.totalMemMb} MB (${m.memPct}%)`);
@@ -240,6 +298,47 @@ export function executeOsCommand(
       : `\x1b[31mdegraded (${next.activeFault})\x1b[0m`;
     out.push(`● ${next.serviceName} - Managed Service`);
     out.push(`   Active: ${statusText}`);
+  } else if (cmd.startsWith('kubectl get pods')) {
+    out.push('NAME                     READY   STATUS             RESTARTS   IMAGE');
+    next.pods.forEach((p) => {
+      const color = p.status === 'Running' ? '\x1b[32m' : '\x1b[31m';
+      out.push(`${p.name.padEnd(24)} ${p.ready.padEnd(7)} ${color}${p.status.padEnd(18)}\x1b[0m ${String(p.restarts).padEnd(10)} ${p.image}`);
+    });
+  } else if (cmd.startsWith('kubectl top pods')) {
+    out.push('NAME                     CPU(cores)   MEMORY(bytes)');
+    next.pods.forEach((p) => {
+      out.push(`${p.name.padEnd(24)} ${p.cpu.padEnd(12)} ${p.mem}`);
+    });
+  } else if (cmd.startsWith('kubectl describe pod')) {
+    const bad = next.pods.find((p) => p.status !== 'Running') || next.pods[0];
+    out.push(`Name:   ${bad.name}`);
+    out.push(`Image:  ${bad.image}`);
+    out.push(`Status: ${bad.status} (Restarts: ${bad.restarts})`);
+    out.push(`Events: ${bad.status === 'Running' ? 'Normal  Started  Started container api' : `Warning BackOff  ${next.logs[next.logs.length - 1]}`}`);
+  } else if (cmd.startsWith('kubectl logs')) {
+    next.logs.forEach((line) => out.push(line));
+  } else if (cmd.startsWith('kubectl rollout undo')) {
+    next.pods = createInitialOsState(next.hostname, next.serviceName).pods;
+    next.argoHealth = 'Healthy';
+    out.push('\x1b[32mdeployment.apps/api-deploy rolled back to revision 12 (registry.local/api:v2.3).\x1b[0m');
+  } else if (cmd.startsWith('argocd app list')) {
+    const syncColor = next.argoSync === 'Synced' ? '\x1b[32m' : '\x1b[31m';
+    const healthColor = next.argoHealth === 'Healthy' ? '\x1b[32m' : '\x1b[31m';
+    out.push('NAME           CLUSTER          NAMESPACE   STATUS      HEALTH');
+    out.push(`prod-api       in-cluster       production  ${syncColor}${next.argoSync.padEnd(11)}\x1b[0m ${healthColor}${next.argoHealth}\x1b[0m`);
+  } else if (cmd.startsWith('argocd app diff')) {
+    if (next.argoSync === 'OutOfSync') {
+      out.push('===== apps/Deployment production/api-deploy =====');
+      out.push('\x1b[31m- replicas: 1  (live cluster drift)\x1b[0m');
+      out.push('\x1b[32m+ replicas: 3  (gitops-repo/prod/deployment.yaml)\x1b[0m');
+    } else {
+      out.push('No drift detected. Live cluster matches GitOps repository.');
+    }
+  } else if (cmd.startsWith('argocd app sync')) {
+    next.pods = createInitialOsState(next.hostname, next.serviceName).pods;
+    next.argoSync = 'Synced';
+    next.argoHealth = 'Healthy';
+    out.push('\x1b[32mArgoCD reconciled prod-api with GitOps repo (3/3 pods Running, Synced & Healthy).\x1b[0m');
   } else if (cmd.startsWith('kill')) {
     const match = cmd.match(/\b(\d+)\b/g);
     const pid = match ? Number(match[match.length - 1]) : NaN;
@@ -280,7 +379,7 @@ export function executeOsCommand(
   if (next.activeFault !== 'NONE' && isFaultResolved(next)) {
     next.activeFault = 'NONE';
     justResolved = true;
-    out.push('\x1b[32m[SRE VERIFIED] Root cause mitigated! Node metrics returned to healthy baseline.\x1b[0m');
+    out.push('\x1b[32m[SRE VERIFIED] Root cause mitigated! Cluster & node metrics healthy.\x1b[0m');
   }
 
   return { output: out, nextState: next, justResolved };

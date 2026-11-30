@@ -36,13 +36,15 @@ export function MicroTerminal({
         DISK_FULL: 'DISK_FULL',
         CACHE_DOWN: 'MEM_LEAK',
         DB_POOL: 'CPU_RUNAWAY',
+        CRASHLOOP: 'CRASHLOOP',
+        IMAGE_PULL: 'IMAGE_PULL',
+        ARGOCD_DRIFT: 'ARGOCD_DRIFT',
       };
       return injectOsFault(base, mapFault[incident.scenario.rootCause] || 'FD_EXHAUSTION');
     }
     return base;
   });
 
-  // Keep latest state accessible inside xterm callback without recreating terminal
   const osStateRef = useRef(osState);
   osStateRef.current = osState;
 
@@ -59,8 +61,8 @@ export function MicroTerminal({
     term.open(termContainerRef.current);
     const prompt = `\r\n\x1b[32mroot@${nodeId}\x1b[0m:~# `;
 
-    term.writeln(`\x1b[36mConnected to ${nodeLabel} (Linux 6.6.14-sre)\x1b[0m`);
-    term.writeln(`Type \x1b[33mhelp\x1b[0m for inspection & remediation commands.`);
+    term.writeln(`\x1b[36mConnected to ${nodeLabel} (Linux 6.6.14 + kubectl + argocd)\x1b[0m`);
+    term.writeln(`Type \x1b[33mhelp\x1b[0m for Linux OS & Kubernetes/ArgoCD commands.`);
     term.write(prompt);
 
     let buffer = '';
@@ -93,15 +95,15 @@ export function MicroTerminal({
   };
 
   const m = getOsMetrics(osState);
+  const runningPods = osState.pods.filter((p) => p.status === 'Running').length;
 
   return (
     <div className="drawer">
       <div style={{ padding: '10px 14px', borderBottom: '1px solid #1f2937', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <strong>Micro OS: {nodeLabel}</strong>
+        <strong>Micro OS / K8s: {nodeLabel}</strong>
         <button className="btn" onClick={onClose}>Close</button>
       </div>
 
-      {/* Live Kernel & Process Telemetry */}
       <div style={{ padding: '10px 14px', fontSize: 12, fontFamily: 'monospace', borderBottom: '1px solid #1f2937' }}>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 6 }}>
           <div style={{ padding: 6, background: m.cpuPct > 80 ? '#7f1d1d' : '#1e293b', borderRadius: 4 }}>
@@ -113,26 +115,24 @@ export function MicroTerminal({
           <div style={{ padding: 6, background: m.diskPct > 85 ? '#7f1d1d' : '#1e293b', borderRadius: 4 }}>
             Disk: {m.diskPct}%
           </div>
-          <div style={{ padding: 6, background: (m.appProc?.openFiles ?? 0) >= (m.appProc?.maxFiles ?? 1) ? '#7f1d1d' : '#1e293b', borderRadius: 4 }}>
-            FDs: {m.appProc?.openFiles}/{m.appProc?.maxFiles}
+          <div style={{ padding: 6, background: osState.argoHealth === 'Degraded' ? '#7f1d1d' : '#1e293b', borderRadius: 4 }}>
+            Pods: {runningPods}/{osState.pods.length}
           </div>
         </div>
 
-        {/* Break Something (Chaos) Controls */}
-        <div style={{ marginTop: 10, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-          <span style={{ color: '#94a3b8' }}>Break:</span>
-          <button className="btn btn-danger" style={{ padding: '3px 8px', fontSize: 11 }} onClick={() => triggerChaos('CPU_RUNAWAY')}>
-            CPU Spike
-          </button>
-          <button className="btn btn-danger" style={{ padding: '3px 8px', fontSize: 11 }} onClick={() => triggerChaos('MEM_LEAK')}>
-            Mem Leak
-          </button>
-          <button className="btn btn-danger" style={{ padding: '3px 8px', fontSize: 11 }} onClick={() => triggerChaos('DISK_FULL')}>
-            Disk 100%
-          </button>
-          <button className="btn btn-danger" style={{ padding: '3px 8px', fontSize: 11 }} onClick={() => triggerChaos('FD_EXHAUSTION')}>
-            FD Limit
-          </button>
+        <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
+          <span style={{ color: '#94a3b8' }}>OS:</span>
+          <button className="btn btn-danger" style={{ padding: '3px 7px', fontSize: 11 }} onClick={() => triggerChaos('CPU_RUNAWAY')}>CPU</button>
+          <button className="btn btn-danger" style={{ padding: '3px 7px', fontSize: 11 }} onClick={() => triggerChaos('MEM_LEAK')}>Mem</button>
+          <button className="btn btn-danger" style={{ padding: '3px 7px', fontSize: 11 }} onClick={() => triggerChaos('DISK_FULL')}>Disk</button>
+          <button className="btn btn-danger" style={{ padding: '3px 7px', fontSize: 11 }} onClick={() => triggerChaos('FD_EXHAUSTION')}>FDs</button>
+        </div>
+
+        <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
+          <span style={{ color: '#60a5fa' }}>K8s:</span>
+          <button className="btn btn-danger" style={{ padding: '3px 7px', fontSize: 11 }} onClick={() => triggerChaos('CRASHLOOP')}>CrashLoop</button>
+          <button className="btn btn-danger" style={{ padding: '3px 7px', fontSize: 11 }} onClick={() => triggerChaos('IMAGE_PULL')}>ImagePull</button>
+          <button className="btn btn-danger" style={{ padding: '3px 7px', fontSize: 11 }} onClick={() => triggerChaos('ARGOCD_DRIFT')}>Argo Drift</button>
         </div>
       </div>
 

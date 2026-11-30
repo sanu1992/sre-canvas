@@ -13,7 +13,8 @@ export type ScenarioId =
   | 'ecommerce'
   | 'chat'
   | 'urlshortener'
-  | 'llm_rag';
+  | 'llm_rag'
+  | 'k8s_gitops';
 
 export interface ScenarioConfig {
   id: ScenarioId;
@@ -23,7 +24,14 @@ export interface ScenarioConfig {
   httpErrors: number;
   rtoMinutes: number;
   targetKind: string;
-  rootCause: 'FD_EXHAUSTION' | 'DISK_FULL' | 'DB_POOL' | 'CACHE_DOWN';
+  rootCause:
+    | 'FD_EXHAUSTION'
+    | 'DISK_FULL'
+    | 'DB_POOL'
+    | 'CACHE_DOWN'
+    | 'CRASHLOOP'
+    | 'IMAGE_PULL'
+    | 'ARGOCD_DRIFT';
   serviceName: string;
   summary: string;
 }
@@ -125,6 +133,18 @@ export const SCENARIOS: Record<ScenarioId, ScenarioConfig> = {
     serviceName: 'vllm-worker.service',
     summary: 'Model cache & debug logs filled /var/log — inference workers crashing',
   },
+  k8s_gitops: {
+    id: 'k8s_gitops',
+    name: 'Kubernetes + ArgoCD GitOps Pipeline',
+    severity: 'SEV-1',
+    availability: 58,
+    httpErrors: 42,
+    rtoMinutes: 15,
+    targetKind: 'k8s_pod',
+    rootCause: 'CRASHLOOP',
+    serviceName: 'api-deployment',
+    summary: 'Bad release v2.4-bad caused CrashLoopBackOff across K8s pods',
+  },
 };
 
 export interface IncidentState {
@@ -148,19 +168,59 @@ export function validateArchitecture(
     return [{ severity: 'error', message: 'Canvas is empty. Add components from the left sidebar.' }];
   }
 
-  if (!types.has('dns')) {
-    issues.push({ severity: 'error', message: 'Missing DNS layer for client resolution.' });
-  }
-  if (!types.has('lb') && !types.has('gateway')) {
-    issues.push({ severity: 'error', message: 'Missing Load Balancer or API Gateway.' });
-  }
+  const isK8sMode = scenarioId === 'k8s_gitops' || types.has('k8s_pod') || types.has('argocd');
 
-  const appNodes = nodes.filter((n) => n.data.kind === 'app' || n.data.kind === 'mail');
-  if (apiCritical && appNodes.length < 2) {
-    issues.push({
-      severity: 'error',
-      message: 'SPOF: Availability is CRITICAL, but fewer than 2 compute/app instances exist.',
-    });
+  if (isK8sMode) {
+    if (!types.has('git_repo')) {
+      issues.push({ severity: 'error', message: 'Missing Git Repository for source & manifests.' });
+    }
+    if (!types.has('ci_runner')) {
+      issues.push({ severity: 'error', message: 'Missing CI Runner (GitHub Actions / GitLab CI) for automated builds.' });
+    }
+    if (!types.has('sec_scan')) {
+      issues.push({ severity: 'error', message: 'DevSecOps gap: Missing Security Scanner (Trivy) before Container Registry.' });
+    }
+    if (!types.has('registry')) {
+      issues.push({ severity: 'error', message: 'Missing Container Registry (Docker/OCI) to store versioned images.' });
+    }
+    if (!types.has('argocd')) {
+      issues.push({ severity: 'error', message: 'Missing ArgoCD controller for pull-based GitOps reconciliation.' });
+    }
+    if (!types.has('k8s_ingress') && !types.has('lb')) {
+      issues.push({ severity: 'error', message: 'Missing K8s Ingress / Gateway API in front of cluster services.' });
+    }
+    if (!types.has('k8s_svc')) {
+      issues.push({ severity: 'error', message: 'Missing K8s Service (ClusterIP/LoadBalancer) to route traffic to Pods.' });
+    }
+    if (!types.has('k8s_pod')) {
+      issues.push({ severity: 'error', message: 'Missing K8s Deployment / Pods workload.' });
+    }
+
+    for (const edge of edges) {
+      const src = nodeById.get(edge.source)?.data.kind;
+      const tgt = nodeById.get(edge.target)?.data.kind;
+      if (src === 'ci_runner' && tgt === 'k8s_pod') {
+        issues.push({
+          severity: 'error',
+          message: 'GitOps Anti-Pattern: CI Runner pushing directly to K8s Pods. Route via Registry -> ArgoCD.',
+        });
+      }
+    }
+  } else {
+    if (!types.has('dns')) {
+      issues.push({ severity: 'error', message: 'Missing DNS layer for client resolution.' });
+    }
+    if (!types.has('lb') && !types.has('gateway')) {
+      issues.push({ severity: 'error', message: 'Missing Load Balancer or API Gateway.' });
+    }
+
+    const appNodes = nodes.filter((n) => n.data.kind === 'app' || n.data.kind === 'mail');
+    if (apiCritical && appNodes.length < 2) {
+      issues.push({
+        severity: 'error',
+        message: 'SPOF: Availability is CRITICAL, but fewer than 2 compute/app instances exist.',
+      });
+    }
   }
 
   if (scenarioId === 'youtube' && !types.has('cdn')) {
@@ -185,10 +245,10 @@ export function validateArchitecture(
   for (const edge of edges) {
     const src = nodeById.get(edge.source)?.data.kind;
     const tgt = nodeById.get(edge.target)?.data.kind;
-    if (src === 'customer' && (tgt === 'db' || tgt === 'app' || tgt === 'cache')) {
+    if (src === 'customer' && (tgt === 'db' || tgt === 'app' || tgt === 'cache' || tgt === 'k8s_pod')) {
       issues.push({
         severity: 'error',
-        message: `Direct wiring violation: Customer -> ${String(tgt).toUpperCase()} bypasses edge/LB.`,
+        message: `Direct wiring violation: Customer -> ${String(tgt).toUpperCase()} bypasses edge/LB/Ingress.`,
       });
     }
   }
