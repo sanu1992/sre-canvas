@@ -49,6 +49,7 @@ export interface K8sPod {
 
 export interface VirtualOsState {
   hostname: string;
+  nodeKind: string;
   serviceName: string;
   kernelVersion: string;
   totalMemMb: number;
@@ -72,10 +73,15 @@ export interface VirtualOsState {
   };
 }
 
-export function createInitialOsState(hostname: string, serviceName: string): VirtualOsState {
+export function createInitialOsState(
+  hostname: string,
+  serviceName: string,
+  nodeKind = 'app'
+): VirtualOsState {
   const cleanName = serviceName.replace('.service', '');
   return {
     hostname,
+    nodeKind,
     serviceName,
     kernelVersion: 'Linux 6.6.14-sre-hyperscale #4 SMP PREEMPT_DYNAMIC x86_64',
     totalMemMb: 16384,
@@ -101,14 +107,14 @@ export function createInitialOsState(hostname: string, serviceName: string): Vir
     },
     processes: [
       { pid: 1, ppid: 0, user: 'root', name: '/sbin/init systemd', threads: 1, cpuPct: 0.1, memMb: 48, openFiles: 64, maxFiles: 65535, state: 'S', fdList: ['0 -> /dev/null', '1 -> /dev/kmsg', '2 -> /dev/kmsg', '3 -> anon_inode:[eventpoll]'] },
-      { pid: 482, ppid: 1, user: 'systemd-resolve', name: '/lib/systemd/systemd-resolved', threads: 1, cpuPct: 0.1, memMb: 24, openFiles: 18, maxFiles: 65535, state: 'S', port: 53, fdList: ['3 -> socket:[udp 127.0.0.53:53]', '4 -> socket:[tcp 127.0.0.53:53]'] },
+      { pid: 482, ppid: 1, user: 'systemd-resolve', name: '/lib/systemd/systemd-resolved', threads: 1, cpuPct: 0.1, memMb: 24, openFiles: 18, maxFiles: 65535, state: 'S', port: 53, fdList: ['3 -> socket:[udp 127.0.0.53:53]'] },
       { pid: 812, ppid: 1, user: 'root', name: '/usr/sbin/sshd -D', threads: 1, cpuPct: 0.1, memMb: 24, openFiles: 18, maxFiles: 65535, state: 'S', port: 22, fdList: ['3 -> socket:[tcp 0.0.0.0:22]'] },
       { pid: 1420, ppid: 1, user: 'prom', name: '/usr/bin/node_exporter --collector.procfs=/proc', threads: 4, cpuPct: 0.5, memMb: 62, openFiles: 22, maxFiles: 65535, state: 'S', port: 9100, fdList: ['3 -> socket:[tcp 0.0.0.0:9100]'] },
       {
         pid: 4821,
         ppid: 1,
         user: 'app',
-        name: `/opt/bin/${cleanName} --config=/etc/${cleanName}.yaml`,
+        name: `/opt/bin/${cleanName} --role=${nodeKind}`,
         threads: 32,
         cpuPct: 14.8,
         memMb: 840,
@@ -122,17 +128,15 @@ export function createInitialOsState(hostname: string, serviceName: string): Vir
           '2 -> /var/log/app.log',
           '3 -> socket:[tcp 0.0.0.0:8080 (LISTEN)]',
           '4 -> anon_inode:[eventpoll]',
-          '5 -> anon_inode:[eventfd]',
           '6 -> socket:[tcp 10.0.12.4:48122->10.0.8.2:5432 (ESTABLISHED)]',
-          '7 -> socket:[tcp 10.0.12.4:48124->10.0.8.2:5432 (ESTABLISHED)]',
           '8 -> socket:[tcp 10.0.12.4:38901->10.0.9.4:6379 (ESTABLISHED)]',
         ],
         threadList: [
           { lwp: 4821, name: `${cleanName}:main`, cpuPct: 2.1, state: 'S' },
-          { lwp: 4822, name: `${cleanName}:tokio-rt-0`, cpuPct: 3.4, state: 'S' },
-          { lwp: 4823, name: `${cleanName}:tokio-rt-1`, cpuPct: 3.1, state: 'S' },
-          { lwp: 4824, name: `${cleanName}:tokio-rt-2`, cpuPct: 2.8, state: 'S' },
-          { lwp: 4825, name: `${cleanName}:tokio-rt-3`, cpuPct: 3.4, state: 'S' },
+          { lwp: 4822, name: `${cleanName}:worker-0`, cpuPct: 3.4, state: 'S' },
+          { lwp: 4823, name: `${cleanName}:worker-1`, cpuPct: 3.1, state: 'S' },
+          { lwp: 4824, name: `${cleanName}:worker-2`, cpuPct: 2.8, state: 'S' },
+          { lwp: 4825, name: `${cleanName}:worker-3`, cpuPct: 3.4, state: 'S' },
         ],
       },
     ],
@@ -144,16 +148,14 @@ export function createInitialOsState(hostname: string, serviceName: string): Vir
       { path: '/tmp/cache.bin', sizeMb: 65 },
     ],
     logs: [
-      `INFO  systemd[1]: Started ${serviceName}.`,
-      `INFO  ${serviceName}: Epoll event loop initialized with 32 async workers.`,
-      `INFO  ${serviceName}: Established connection pool to DB (min=10, max=100, idle=15).`,
-      `INFO  ${serviceName}: Listening on 0.0.0.0:8080 (TCP backlog=4096).`,
+      `INFO  systemd[1]: Started ${serviceName} (${nodeKind}).`,
+      `INFO  ${serviceName}: Runtime initialized with 32 worker threads.`,
+      `INFO  ${serviceName}: Downstream pools & health checks nominal.`,
     ],
     dmesg: [
       '[    0.000000] Linux version 6.6.14-sre-hyperscale (gcc 13.2.0)',
       '[    1.240112] TCP: Hash tables configured (established 262144 bind 262144)',
-      '[    2.410211] eth0: NIC Link is Up 10000 Mbps Full Duplex, Flow Control: None',
-      '[   14.882012] systemd[1]: Reached target Network is Online.',
+      '[    2.410211] eth0: NIC Link is Up 10000 Mbps Full Duplex',
     ],
     pods: [
       { name: `${cleanName}-7d9f8b-x1a2`, ready: '1/1', status: 'Running', restarts: 0, image: `registry.local/${cleanName}:v2.3`, cpu: '110m', mem: '240Mi' },
@@ -179,7 +181,7 @@ export function getOsMetrics(state: VirtualOsState) {
 }
 
 export function injectOsFault(state: VirtualOsState, fault: ChaosFault): VirtualOsState {
-  const fresh = createInitialOsState(state.hostname, state.serviceName);
+  const fresh = createInitialOsState(state.hostname, state.serviceName, state.nodeKind);
   if (fault === 'NONE') return fresh;
 
   if (fault === 'CPU_RUNAWAY') {
@@ -188,42 +190,31 @@ export function injectOsFault(state: VirtualOsState, fault: ChaosFault): Virtual
       pid: 9104,
       ppid: 4821,
       user: 'app',
-      name: '/usr/local/bin/log-compressor --threads=128 --gzip',
+      name: '/usr/local/bin/heavy-worker --threads=128',
       threads: 128,
       cpuPct: 88.5,
       memMb: 420,
       openFiles: 44,
       maxFiles: 65535,
       state: 'R',
-      threadList: Array.from({ length: 8 }).map((_, i) => ({
+      threadList: Array.from({ length: 6 }).map((_, i) => ({
         lwp: 9104 + i,
-        name: `log-compressor:${i}`,
-        cpuPct: 11.2,
+        name: `heavy-worker:${i}`,
+        cpuPct: 14.5,
         state: 'R',
       })),
     });
-    fresh.logs.push(`WARN  ${state.serviceName}: thread pool starvation detected; scheduler runqueue latency > 1800ms`);
+    fresh.logs.push(`WARN  ${state.serviceName}: runqueue saturation detected; p99 latency degraded`);
     return fresh;
   }
 
   if (fault === 'MEM_LEAK') {
     fresh.activeFault = 'MEM_LEAK';
     fresh.processes = fresh.processes.map((p) =>
-      p.pid === 4821
-        ? {
-            ...p,
-            memMb: 15480,
-            cpuPct: 42.0,
-            state: 'D',
-            threadList: [
-              { lwp: 4821, name: 'app:gc-concurrent', cpuPct: 22.0, state: 'R' },
-              { lwp: 4822, name: 'app:gc-marker', cpuPct: 18.0, state: 'R' },
-            ],
-          }
-        : p
+      p.pid === 4821 ? { ...p, memMb: 15480, cpuPct: 42.0, state: 'D' } : p
     );
-    fresh.dmesg.push('[48120.44] Out of memory: Kill process 4821 (app) score 964 or sacrifice child');
-    fresh.logs.push(`ERROR ${state.serviceName}: OutOfMemoryError: Java/Go heap exhausted; major GC STW pause 4200ms`);
+    fresh.dmesg.push('[48120.44] Out of memory: Memory pressure critical on PID 4821');
+    fresh.logs.push(`ERROR ${state.serviceName}: memory pressure / GC stalls near heap limit`);
     return fresh;
   }
 
@@ -232,26 +223,17 @@ export function injectOsFault(state: VirtualOsState, fault: ChaosFault): Virtual
     fresh.files = fresh.files.map((f) =>
       f.path === '/var/log/app.log' ? { ...f, sizeMb: 76800 } : f
     );
-    fresh.dmesg.push('[3184.22] EXT4-fs (nvme0n1p1): error: no free blocks in group');
-    fresh.logs.push(`ERROR ${state.serviceName}: write(/var/log/app.log): No space left on device (ENOSPC, errno 28)`);
+    fresh.logs.push(`ERROR ${state.serviceName}: No space left on device (ENOSPC) writing /var/log/app.log`);
     return fresh;
   }
 
   if (fault === 'FD_EXHAUSTION') {
     fresh.activeFault = 'FD_EXHAUSTION';
     fresh.processes = fresh.processes.map((p) =>
-      p.pid === 4821
-        ? {
-            ...p,
-            openFiles: 1024,
-            maxFiles: 1024,
-            cpuPct: 62.0,
-            fdList: Array.from({ length: 25 }).map((_, i) => `${i + 9} -> socket:[tcp 10.0.12.4:8080->10.0.2.${i}:3910${i} (CLOSE_WAIT)]`),
-          }
-        : p
+      p.pid === 4821 ? { ...p, openFiles: 1024, maxFiles: 1024, cpuPct: 62.0 } : p
     );
     fresh.sysctl['fs.file-nr'] = '1024 0 1024';
-    fresh.logs.push(`ERROR ${state.serviceName}: accept4(3): Too many open files (EMFILE, errno 24)`);
+    fresh.logs.push(`ERROR ${state.serviceName}: accept4() failed: Too many open files (EMFILE)`);
     return fresh;
   }
 
@@ -259,8 +241,8 @@ export function injectOsFault(state: VirtualOsState, fault: ChaosFault): Virtual
     fresh.activeFault = 'SYN_FLOOD';
     fresh.sockStat.tcpInUse = 4096;
     fresh.sockStat.tcpTw = 8192;
-    fresh.dmesg.push('[9128.44] TCP: request_sock_TCP: Possible SYN flooding on port 8080. Dropping request.');
-    fresh.logs.push(`WARN  ${state.serviceName}: SYN queue full (4096/4096); TCP syncookies sent`);
+    fresh.dmesg.push('[9128.44] TCP: Possible SYN flooding / connection surge detected');
+    fresh.logs.push(`WARN  ${state.serviceName}: socket backlog under heavy load`);
     return fresh;
   }
 
@@ -272,7 +254,7 @@ export function injectOsFault(state: VirtualOsState, fault: ChaosFault): Virtual
         ? { ...pod, ready: '0/1', status: 'CrashLoopBackOff', restarts: 9, image: 'registry.local/api:v2.4-bad' }
         : pod
     );
-    fresh.logs.push('FATAL panic: DB_POOL_SECRET missing in release v2.4-bad (exit code 1, SIGABRT)');
+    fresh.logs.push('FATAL panic: missing required config in release v2.4-bad (exit code 1)');
     return fresh;
   }
 
@@ -284,7 +266,7 @@ export function injectOsFault(state: VirtualOsState, fault: ChaosFault): Virtual
         ? { ...pod, ready: '0/1', status: 'ImagePullBackOff', restarts: 0, image: 'registry.local/api:v2.5-missing' }
         : pod
     );
-    fresh.logs.push('ERROR kubelet: Failed to pull image "registry.local/api:v2.5-missing": 404 Not Found');
+    fresh.logs.push('ERROR kubelet: Failed to pull image "registry.local/api:v2.5-missing"');
     return fresh;
   }
 
@@ -293,7 +275,7 @@ export function injectOsFault(state: VirtualOsState, fault: ChaosFault): Virtual
     fresh.argoSync = 'OutOfSync';
     fresh.argoHealth = 'Degraded';
     fresh.pods = [fresh.pods[0]];
-    fresh.logs.push('WARN  argocd: Replicas drifted from GitOps desired count 3 down to 1 in live cluster');
+    fresh.logs.push('WARN  argocd: Live replicas=1 drifted from Git desired replicas=3');
     return fresh;
   }
 
@@ -372,34 +354,77 @@ export function executeOsCommand(
   let out: string[] = [];
 
   const app = next.processes.find((p) => p.pid === 4821) || next.processes[next.processes.length - 1];
+  const degraded = next.activeFault !== 'NONE';
 
-  // ==========================================
-  // HELP & SRE CHEAT SHEET
-  // ==========================================
   if (cmd === 'help') {
-    out.push('\x1b[33m--- PROCESS & THREAD INSPECTION ---\x1b[0m');
-    out.push('  ps | ps aux | ps -ef | ps -elf | ps -efL | pstree');
-    out.push('  top | top -H (thread breakdown) | pidstat 1');
-    out.push('  cat /proc/<PID>/status | cat /proc/<PID>/fd | lsof -p <PID>');
-    out.push('\x1b[33m--- MEMORY, CPU & DISK I/O ---\x1b[0m');
-    out.push('  free -m | cat /proc/meminfo | vmstat 1 | uptime');
-    out.push('  df -h | du -sh /var/* | iostat -xz 1');
-    out.push('\x1b[33m--- NETWORK, SOCKETS & CONNS ---\x1b[0m');
-    out.push('  ss -tulpn | ss -s | netstat -ant | cat /proc/net/sockstat');
-    out.push('  ip addr | ip route | conntrack -S | ping -c 3 <host>');
-    out.push('  dig <host> | nslookup <host> | curl -I http://127.0.0.1:8080/health');
-    out.push('\x1b[33m--- KERNEL & SYSTEMD ---\x1b[0m');
-    out.push('  sysctl -a | sysctl -w <key>=<val> | dmesg -T | journalctl -n 20');
-    out.push('  strace -p <PID> | systemctl status/restart <svc>');
-    out.push('\x1b[33m--- REMEDIATION ---\x1b[0m');
-    out.push('  kill -9 <PID> | truncate -s 0 <path> | ulimit -n 65535');
-    out.push('  kubectl get pods | kubectl describe pod | kubectl rollout undo');
-    out.push('  argocd app list | argocd app diff | argocd app sync');
+    out.push(`\x1b[33mNode Role: ${next.nodeKind} (${next.hostname})\x1b[0m`);
+    out.push('  Domain CLIs: redis-cli info memory|stats, redis-cli slowlog get 5, kafka-consumer-groups --describe, kafka-topics --describe, pg_stat_activity, db-locks, db-repl-lag, waf-stats, gw-routes, gw-circuits, dns-stats, shipper-status, indexer-status');
+    out.push('  OS & K8s:    ps -efL, top -H, free -m, df -h, du -sh /var/*, iostat -xz 1, ss -tulpn, lsof, cat /proc/4821/fd, sysctl -a, kill -9 <PID>, truncate -s 0 <file>, ulimit -n 65535, systemctl restart, kubectl get pods, kubectl rollout undo, argocd app list|diff|sync');
   }
 
-  // ==========================================
-  // PROCESSES & THREADS
-  // ==========================================
+  // Domain-Specific Commands
+  else if (cmd.startsWith('redis-cli info memory')) {
+    const m = getOsMetrics(next);
+    out.push('# Memory');
+    out.push(`used_memory_human:${(m.usedMemMb / 1024).toFixed(2)}G`);
+    out.push(`maxmemory_human:${(next.totalMemMb / 1024).toFixed(2)}G`);
+    out.push(`maxmemory_policy:${degraded ? 'volatile-lru (high pressure)' : 'allkeys-lru'}`);
+    out.push(`mem_fragmentation_ratio:${degraded ? '2.45' : '1.08'}`);
+  } else if (cmd.startsWith('redis-cli info stats')) {
+    out.push('# Stats');
+    out.push(`keyspace_hits:${degraded ? '4120' : '948120'}`);
+    out.push(`keyspace_misses:${degraded ? '184900' : '49210'}`);
+    out.push(`hit_ratio:${degraded ? '2.18%' : '95.07%'}`);
+    out.push(`evicted_keys:${degraded ? '142890' : '12'}`);
+  } else if (cmd.startsWith('redis-cli slowlog')) {
+    out.push(degraded
+      ? '1) id=88  duration=412000us  args="GEORADIUS geo:drivers:882681 50km WITHDIST"'
+      : '1) id=12  duration=1400us    args="GET session:tok_9821a"');
+  } else if (cmd.startsWith('redis-cli latency')) {
+    out.push(degraded
+      ? 'DIAGNOSTIC: AOF/RDB fork or hot-key scan caused latency spikes up to 420ms.'
+      : 'No latency spikes detected. p99 command latency < 1.5ms.');
+  } else if (cmd.startsWith('kafka-consumer-groups')) {
+    out.push('GROUP            TOPIC            PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG');
+    out.push(`sre-consumers    events.stream    0          ${degraded ? '104200' : '894120'}          ${degraded ? '166200' : '894126'}          ${degraded ? '\x1b[31m62000\x1b[0m' : '6'}`);
+    out.push(`sre-consumers    events.stream    1          ${degraded ? '98100' : '891002'}          ${degraded ? '180100' : '891008'}          ${degraded ? '\x1b[31m82000\x1b[0m' : '6'}`);
+  } else if (cmd.startsWith('kafka-topics')) {
+    out.push('Topic: events.stream\tPartitionCount: 32\tReplicationFactor: 3');
+    out.push(`\tPartition: 0\tLeader: 1\tReplicas: 1,2,3\tIsr: ${degraded ? '\x1b[31m1,2 (ISR shrink!)\x1b[0m' : '1,2,3'}`);
+  } else if (cmd.startsWith('kafka-broker')) {
+    out.push(`Broker cluster online (3/3 brokers reachable). ActiveFault=${next.activeFault}`);
+  } else if (cmd.startsWith('pg_stat_activity')) {
+    const m = getOsMetrics(next);
+    out.push(`Active connections: ${degraded ? '99 / 100 (SATURATED)' : '24 / 100 (HEALTHY)'} | CPU: ${m.cpuPct}%`);
+    out.push('pid   | state  | wait_event_type | query');
+    out.push(`7102  | ${degraded ? 'active' : 'idle'}   | ${degraded ? 'Lock' : 'ClientRead'}      | ${degraded ? 'UPDATE inventory SET stock = stock - 1 WHERE sku_id = ...' : 'SELECT 1'}`);
+  } else if (cmd.startsWith('db-locks')) {
+    out.push(degraded
+      ? '\x1b[31mBLOCKING LOCK: PID 7102 holds AccessExclusiveLock; PID 7108, 7112, 7119 waiting (2850ms)\x1b[0m'
+      : 'No blocking lock chains or deadlocks detected.');
+  } else if (cmd.startsWith('db-repl-lag')) {
+    out.push(`Replica lag: ${degraded ? '\x1b[31m2480 ms (DEGRADED)\x1b[0m' : '8 ms (HEALTHY)'}`);
+  } else if (cmd.startsWith('waf-stats')) {
+    out.push(`Allowed RPS: ${degraded ? '2100' : '14200'} | 429 Rate-Limited: ${degraded ? '\x1b[31m8940/s\x1b[0m' : '14/s'} | 403 Blocked: 62/s`);
+  } else if (cmd.startsWith('waf-rules')) {
+    out.push('Rule 101: TokenBucket per-IP (1000 req/min, burst 200) -> ACTIVE');
+    out.push('Rule 102: L7 Path Flood & Malformed Payload Guard -> ACTIVE');
+  } else if (cmd.startsWith('gw-routes')) {
+    out.push('ROUTE                  UPSTREAM_P99   5XX_RATE   TIMEOUT');
+    out.push(`/api/v1/*              ${degraded ? '\x1b[31m2450ms\x1b[0m' : '16ms'}         ${degraded ? '\x1b[31m34.2%\x1b[0m' : '0.02%'}      3000ms`);
+  } else if (cmd.startsWith('gw-circuits')) {
+    out.push(`Circuit [upstream-core]: ${degraded ? '\x1b[31mHALF-OPEN / TRIPPING\x1b[0m' : '\x1b[32mCLOSED (HEALTHY)\x1b[0m'}`);
+  } else if (cmd.startsWith('dns-stats')) {
+    out.push(`DNS QPS: 48,200 | Cache Hit: ${degraded ? '41.0%' : '96.4%'} | Avg Lookup: ${degraded ? '320ms' : '1.4ms'}`);
+  } else if (cmd.startsWith('shipper-status')) {
+    const m = getOsMetrics(next);
+    out.push(`Buffer Fill: ${degraded || m.diskPct > 85 ? '\x1b[31m98% (BACKPRESSURE)\x1b[0m' : '16% (OK)'} | Flush Rate: 185 MB/s`);
+  } else if (cmd.startsWith('indexer-status')) {
+    const m = getOsMetrics(next);
+    out.push(`Ingest Rate: ${degraded ? '\x1b[31m12 MB/s (THROTTLED)\x1b[0m' : '280 MB/s'} | Merge Queue: ${degraded ? '412' : '3'} | Disk: ${m.diskPct}%`);
+  }
+
+  // Standard OS & K8s Commands
   else if (cmd === 'clear') {
     return { output: ['\x1b[2J\x1b[H'], nextState: next, justResolved: false };
   } else if (cmd === 'whoami') {
@@ -413,17 +438,14 @@ export function executeOsCommand(
   } else if (cmd === 'uptime') {
     const m = getOsMetrics(next);
     const load1 = (m.cpuPct / 22).toFixed(2);
-    const load5 = (m.cpuPct / 26).toFixed(2);
-    out.push(` 14:22:18 up 14 days,  4:12,  1 user,  load average: ${load1}, ${load5}, 0.42`);
+    out.push(` 14:22:18 up 14 days,  1 user,  load average: ${load1}, 0.42, 0.38`);
   } else if (cmd === 'pstree') {
     out.push('systemd─┬─systemd-resolve');
     out.push('        ├─sshd');
     out.push('        ├─node_exporter───4*[{node_exporter}]');
-    if (next.activeFault === 'CPU_RUNAWAY') {
-      out.push('        ├─app───32*[{app}]───log-compressor───128*[{log-compresso}]');
-    } else {
-      out.push('        └─app───32*[{app}]');
-    }
+    out.push(next.activeFault === 'CPU_RUNAWAY'
+      ? '        └─app───32*[{app}]───heavy-worker───128*[{heavy-worker}]'
+      : '        └─app───32*[{app}]');
   } else if (cmd === 'ps') {
     out.push('  PID TTY          TIME CMD');
     out.push(' 6102 pts/0    00:00:00 bash');
@@ -435,315 +457,107 @@ export function executeOsCommand(
       next.processes.forEach((p) => {
         const memPct = ((p.memMb / next.totalMemMb) * 100).toFixed(1);
         const rss = p.memMb * 1024;
-        const vsz = rss * 2;
-        out.push(
-          `${p.user.padEnd(9)} ${String(p.pid).padStart(5)} ${p.cpuPct.toFixed(1).padStart(4)} ${memPct.padStart(4)} ${String(vsz).padStart(7)} ${String(rss).padStart(6)} ?        ${p.state}sl  12:00   1:24 ${p.name}`
-        );
+        out.push(`${p.user.padEnd(9)} ${String(p.pid).padStart(5)} ${p.cpuPct.toFixed(1).padStart(4)} ${memPct.padStart(4)} ${String(rss * 2).padStart(7)} ${String(rss).padStart(6)} ?        ${p.state}sl  12:00   1:24 ${p.name}`);
       });
     } else if (args.includes('L')) {
-      // Thread Breakdown (LWP)
       out.push('UID        PID  PPID   LWP  C NLWP STIME TTY          TIME CMD');
       next.processes.forEach((p) => {
-        const threads = p.threadList || [
-          { lwp: p.pid, name: p.name, cpuPct: p.cpuPct, state: p.state },
-        ];
+        const threads = p.threadList || [{ lwp: p.pid, name: p.name, cpuPct: p.cpuPct, state: p.state }];
         threads.forEach((t) => {
-          out.push(
-            `${p.user.padEnd(9)} ${String(p.pid).padStart(5)}  ${String(p.ppid).padStart(4)}  ${String(t.lwp).padStart(5)}  ${Math.round(t.cpuPct / 5)} ${String(p.threads).padStart(4)} 12:00 ?        00:01:12 ${t.name}`
-          );
+          out.push(`${p.user.padEnd(9)} ${String(p.pid).padStart(5)}  ${String(p.ppid).padStart(4)}  ${String(t.lwp).padStart(5)}  ${Math.round(t.cpuPct / 5)} ${String(p.threads).padStart(4)} 12:00 ?        00:01:12 ${t.name}`);
         });
-        if (p.threads > threads.length) {
-          out.push(`          ... (${p.threads - threads.length} additional active worker LWPs)`);
-        }
-      });
-    } else if (args.includes('l')) {
-      out.push('F S UID        PID  PPID  C PRI  NI ADDR SZ WCHAN  STIME TTY          TIME CMD');
-      next.processes.forEach((p) => {
-        const sz = Math.round(p.memMb * 256);
-        out.push(
-          `4 ${p.state} ${p.user.padEnd(9)} ${String(p.pid).padStart(5)}  ${String(p.ppid).padStart(4)}  ${Math.round(p.cpuPct / 10)}  80   0 - ${String(sz).padStart(6)} ep_pol 12:00 ?        00:01:24 ${p.name}`
-        );
       });
     } else {
       out.push('UID        PID  PPID  C STIME TTY          TIME CMD');
       next.processes.forEach((p) => {
-        out.push(
-          `${p.user.padEnd(9)} ${String(p.pid).padStart(5)}  ${String(p.ppid).padStart(4)}  ${Math.round(p.cpuPct / 10)} 12:00 ?        00:01:24 ${p.name}`
-        );
+        out.push(`${p.user.padEnd(9)} ${String(p.pid).padStart(5)}  ${String(p.ppid).padStart(4)}  ${Math.round(p.cpuPct / 10)} 12:00 ?        00:01:24 ${p.name}`);
       });
     }
   } else if (cmd === 'top' || cmd === 'top -H') {
-    const isThreadMode = cmd.includes('-H');
     const m = getOsMetrics(next);
-    out.push(`top - 14:22:20 up 14 days, Tasks: ${isThreadMode ? '164 threads' : `${next.processes.length} procs`}, 1 running, 163 sleeping`);
-    out.push(`%Cpu(s): ${(m.cpuPct * 0.7).toFixed(1)} us, ${(m.cpuPct * 0.3).toFixed(1)} sy,  0.0 ni, ${(100 - m.cpuPct).toFixed(1)} id,  0.4 wa`);
-    out.push(`MiB Mem : ${next.totalMemMb} total, ${next.totalMemMb - m.usedMemMb} free, ${m.usedMemMb} used,  3200 buff/cache`);
-    out.push('');
-    if (isThreadMode) {
-      out.push('    PID    LWP USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND');
-      next.processes.forEach((p) => {
-        const tList = p.threadList || [{ lwp: p.pid, name: p.name, cpuPct: p.cpuPct, state: p.state }];
-        tList.forEach((t) => {
-          out.push(
-            `${String(p.pid).padStart(7)} ${String(t.lwp).padStart(6)} ${p.user.padEnd(9)} 20   0  ${String(p.memMb * 2).padStart(6)}M ${String(p.memMb).padStart(6)}M  42M ${t.state}  ${t.cpuPct.toFixed(1).padStart(5)}   ${((p.memMb / next.totalMemMb) * 100).toFixed(1)}   1:14.20 ${t.name}`
-          );
-        });
+    out.push(`top - 14:22:20 up 14 days | CPU: ${m.cpuPct}% | Mem: ${m.usedMemMb}/${next.totalMemMb} MB (${m.memPct}%)`);
+    out.push('  PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND');
+    [...next.processes]
+      .sort((a, b) => b.cpuPct - a.cpuPct)
+      .forEach((p) => {
+        out.push(`${String(p.pid).padStart(5)} ${p.user.padEnd(9)} 20   0  ${String(p.memMb * 2).padStart(6)}M ${String(p.memMb).padStart(6)}M  42M ${p.state}  ${p.cpuPct.toFixed(1).padStart(5)}   ${((p.memMb / next.totalMemMb) * 100).toFixed(1)}   1:24.12 ${p.name.split(' ')[0]}`);
       });
-    } else {
-      out.push('  PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND');
-      [...next.processes]
-        .sort((a, b) => b.cpuPct - a.cpuPct)
-        .forEach((p) => {
-          out.push(
-            `${String(p.pid).padStart(5)} ${p.user.padEnd(9)} 20   0  ${String(p.memMb * 2).padStart(6)}M ${String(p.memMb).padStart(6)}M  42M ${p.state}  ${p.cpuPct.toFixed(1).padStart(5)}   ${((p.memMb / next.totalMemMb) * 100).toFixed(1)}   1:24.12 ${p.name.split(' ')[0]}`
-          );
-        });
-    }
-  } else if (cmd.startsWith('pidstat')) {
-    out.push('Linux 6.6.14 (sre-node)   11/30/2026   _x86_64_  (8 CPU)');
-    out.push('');
-    out.push('14:23:01      UID       PID    %usr %system  %guest   %wait    %CPU   CPU  Command');
-    next.processes.forEach((p) => {
-      out.push(
-        `14:23:02     1000     ${String(p.pid).padStart(5)}   ${(p.cpuPct * 0.75).toFixed(2)}    ${(p.cpuPct * 0.25).toFixed(2)}    0.00    0.04   ${p.cpuPct.toFixed(2).padStart(6)}     2  ${p.name.split(' ')[0]}`
-      );
-    });
-  }
-
-  // ==========================================
-  // /proc FS & STRACE
-  // ==========================================
-  else if (cmd.startsWith('cat /proc/') && cmd.includes('/status')) {
-    out.push(`Name:   ${app.name.split(' ')[0]}`);
-    out.push(`State:  ${app.state} (${app.state === 'R' ? 'running' : 'sleeping'})`);
-    out.push(`Tgid:   ${app.pid}`);
-    out.push(`Pid:    ${app.pid}`);
-    out.push(`PPid:   ${app.ppid}`);
-    out.push(`Threads:${app.threads}`);
-    out.push(`VmPeak: ${app.memMb * 1024 * 2} kB`);
-    out.push(`VmSize: ${app.memMb * 1024 * 2} kB`);
-    out.push(`VmRSS:  ${app.memMb * 1024} kB`);
-    out.push(`voluntary_ctxt_switches:   48102`);
-    out.push(`nonvoluntary_ctxt_switches:${next.activeFault === 'CPU_RUNAWAY' ? '98124' : '142'}`);
-  } else if (cmd.startsWith('cat /proc/') && cmd.includes('/fd') || cmd.startsWith('ls -l /proc/') && cmd.includes('/fd')) {
-    out.push(`total ${app.fdList?.length || 8}`);
-    (app.fdList || []).forEach((fd) => {
-      out.push(`lrwx------ 1 app app 64 Nov 30 14:00 ${fd}`);
-    });
-  } else if (cmd.startsWith('strace')) {
-    out.push(`strace: Process ${app.pid} attached`);
-    out.push('epoll_wait(4, [{events=EPOLLIN, data={u32=6, u64=6}}], 128, 100) = 1');
-    out.push('recvfrom(6, "GET /health HTTP/1.1\\r\\nHost: lo"..., 4096, 0, NULL, NULL) = 84');
-    out.push('write(1, "[INFO] HTTP 200 /health OK\\n", 27) = 27');
-    out.push('sendto(6, "HTTP/1.1 200 OK\\r\\nContent-Length"..., 98, 0, NULL, 0) = 98');
-    out.push('epoll_wait(4, {}, 128, 100) = 0');
-  }
-
-  // ==========================================
-  // MEMORY, I/O & VMSTAT
-  // ==========================================
-  else if (cmd.startsWith('free')) {
+  } else if (cmd.startsWith('cat /proc/') && cmd.includes('/fd')) {
+    (app.fdList || []).forEach((fd) => out.push(fd));
+  } else if (cmd.startsWith('free')) {
     const m = getOsMetrics(next);
     const avail = next.totalMemMb - m.usedMemMb;
-    out.push('               total        used        free      shared  buff/cache   available');
-    out.push(`Mem:          ${String(next.totalMemMb).padStart(6)}      ${String(m.usedMemMb).padStart(6)}      ${String(avail).padStart(6)}          18        3200      ${String(avail + 1200).padStart(6)}`);
-    out.push('Swap:          4096           0        4096');
-  } else if (cmd === 'cat /proc/meminfo') {
-    const m = getOsMetrics(next);
-    out.push(`MemTotal:       ${next.totalMemMb * 1024} kB`);
-    out.push(`MemFree:        ${(next.totalMemMb - m.usedMemMb) * 1024} kB`);
-    out.push(`MemAvailable:   ${(next.totalMemMb - m.usedMemMb + 1200) * 1024} kB`);
-    out.push(`Buffers:          248102 kB`);
-    out.push(`Cached:          2951892 kB`);
-    out.push(`Active(anon):   ${m.usedMemMb * 800} kB`);
-    out.push(`Inactive(anon): ${m.usedMemMb * 200} kB`);
-    out.push(`Dirty:                48 kB`);
-    out.push(`Writeback:             0 kB`);
-    out.push(`AnonPages:      ${m.usedMemMb * 900} kB`);
+    out.push('               total        used        free   available');
+    out.push(`Mem:          ${String(next.totalMemMb).padStart(6)}      ${String(m.usedMemMb).padStart(6)}      ${String(avail).padStart(6)}      ${String(avail + 1200).padStart(6)}`);
   } else if (cmd.startsWith('vmstat')) {
     const m = getOsMetrics(next);
-    out.push('procs -----------memory---------- ---swap-- -----io---- -system-- ------cpu-----');
-    out.push(' r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st');
-    const r = next.activeFault === 'CPU_RUNAWAY' ? 9 : 1;
-    const b = next.activeFault === 'MEM_LEAK' ? 3 : 0;
-    out.push(
-      ` ${r}  ${b}      0 ${String(next.totalMemMb - m.usedMemMb).padStart(6)} 248M  2.9G    0    0    12    48  ${Math.round(m.cpuPct * 25)} ${Math.round(m.cpuPct * 40)} ${Math.round(m.cpuPct * 0.7)} ${Math.round(m.cpuPct * 0.3)} ${100 - m.cpuPct}  0  0`
-    );
+    out.push(' r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa');
+    out.push(` ${next.activeFault === 'CPU_RUNAWAY' ? 9 : 1}  ${next.activeFault === 'MEM_LEAK' ? 3 : 0}      0 ${String(next.totalMemMb - m.usedMemMb).padStart(6)} 248M  2.9G    0    0    12    48  420  980 ${Math.round(m.cpuPct * 0.7)} ${Math.round(m.cpuPct * 0.3)} ${100 - m.cpuPct}  0`);
   } else if (cmd.startsWith('iostat')) {
-    out.push('Linux 6.6.14 (sre-node)   11/30/2026   _x86_64_  (8 CPU)');
-    out.push('');
-    out.push('Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz  %util');
-    const util = next.activeFault === 'DISK_FULL' ? '98.40' : '4.20';
-    out.push(`nvme0n1         14.20  ${next.activeFault === 'DISK_FULL' ? '1280.00' : '84.00'}    180.0  ${next.activeFault === 'DISK_FULL' ? '82400.0' : '1420.0'}     0.00     8.20   0.00   8.90    0.42    ${next.activeFault === 'DISK_FULL' ? '142.10' : '1.80'}   ${next.activeFault === 'DISK_FULL' ? '18.4' : '0.1'}  ${util}`);
+    out.push('Device            r/s     w/s     rkB/s     wkB/s   w_await   %util');
+    out.push(`nvme0n1         14.20  ${next.activeFault === 'DISK_FULL' ? '1280.00' : '84.00'}    180.0  ${next.activeFault === 'DISK_FULL' ? '82400.0' : '1420.0'}    ${next.activeFault === 'DISK_FULL' ? '142.10' : '1.80'}   ${next.activeFault === 'DISK_FULL' ? '98.40' : '4.20'}`);
   } else if (cmd.startsWith('df')) {
     const m = getOsMetrics(next);
-    const totalGb = (next.totalDiskMb / 1024).toFixed(0);
-    const usedGb = (m.usedDiskMb / 1024).toFixed(1);
-    const availGb = ((next.totalDiskMb - m.usedDiskMb) / 1024).toFixed(1);
-    const pctColor = m.diskPct >= 90 ? '\x1b[31m' : '';
     out.push('Filesystem      Size  Used Avail Use% Mounted on');
-    out.push(`/dev/nvme0n1p1  ${totalGb}G  ${usedGb}G  ${availGb}G  ${pctColor}${m.diskPct}%\x1b[0m  /`);
-    out.push('tmpfs           7.8G     0  7.8G   0% /dev/shm');
+    out.push(`/dev/nvme0n1p1  ${(next.totalDiskMb / 1024).toFixed(0)}G  ${(m.usedDiskMb / 1024).toFixed(1)}G  ${((next.totalDiskMb - m.usedDiskMb) / 1024).toFixed(1)}G  ${m.diskPct}%  /`);
   } else if (cmd.startsWith('du')) {
-    next.files
-      .sort((a, b) => b.sizeMb - a.sizeMb)
-      .forEach((f) => {
-        const sizeStr = f.sizeMb >= 1024 ? `${(f.sizeMb / 1024).toFixed(1)}G` : `${f.sizeMb}M`;
-        out.push(`${sizeStr.padStart(6)}  ${f.path}`);
-      });
-  }
-
-  // ==========================================
-  // NETWORKING, SOCKETS & CONNS
-  // ==========================================
-  else if (cmd.startsWith('ss -s')) {
-    out.push(`Total: 482`);
-    out.push(`TCP:   ${next.sockStat.tcpAlloc} (estab ${next.sockStat.tcpInUse}, closed 12, orphaned ${next.sockStat.tcpOrphan}, timewait ${next.sockStat.tcpTw})`);
-    out.push(`RAW 0, UDP 8, ICMP 0`);
+    next.files.forEach((f) => out.push(`${f.sizeMb >= 1024 ? `${(f.sizeMb / 1024).toFixed(1)}G` : `${f.sizeMb}M`}  ${f.path}`));
+  } else if (cmd.startsWith('ss -s')) {
+    out.push(`TCP: ${next.sockStat.tcpAlloc} (estab ${next.sockStat.tcpInUse}, timewait ${next.sockStat.tcpTw})`);
   } else if (cmd.startsWith('ss') || cmd.startsWith('netstat')) {
-    out.push('Netid State   Recv-Q Send-Q Local Address:Port  Peer Address:Port Process');
-    next.processes
-      .filter((p) => p.port)
-      .forEach((p) => {
-        const recvQ = next.activeFault === 'FD_EXHAUSTION' && p.port === 8080 ? '\x1b[31m1024\x1b[0m' : '0';
-        out.push(`tcp   LISTEN  ${recvQ.padEnd(6)} 4096   0.0.0.0:${String(p.port).padEnd(10)} 0.0.0.0:*       users:(("${p.name.split(' ')[0]}",pid=${p.pid},fd=3))`);
-      });
-    out.push(`tcp   ESTAB   0      0      10.0.12.4:48122     10.0.8.2:5432     users:(("app",pid=4821,fd=6))`);
-    out.push(`tcp   ESTAB   0      0      10.0.12.4:38901     10.0.9.4:6379     users:(("app",pid=4821,fd=8))`);
-    if (next.activeFault === 'FD_EXHAUSTION') {
-      out.push(`\x1b[31mtcp   CLOSE_WAIT 84  0      10.0.12.4:8080      10.0.2.14:39102   users:(("app",pid=4821,fd=1023))\x1b[0m`);
-    }
-  } else if (cmd === 'cat /proc/net/sockstat') {
-    out.push(`sockets: used ${next.sockStat.tcpAlloc + 18}`);
-    out.push(`TCP: inuse ${next.sockStat.tcpInUse} orphan ${next.sockStat.tcpOrphan} tw ${next.sockStat.tcpTw} alloc ${next.sockStat.tcpAlloc} mem ${next.sockStat.tcpMemPages}`);
-    out.push(`UDP: inuse 4 mem 2`);
-  } else if (cmd.startsWith('ip addr') || cmd === 'ifconfig') {
-    out.push('1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN');
-    out.push('    inet 127.0.0.1/8 scope host lo');
-    out.push(`2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9000 qdisc mq state UP qlen 1000`);
-    out.push(`    inet 10.0.12.4/24 brd 10.0.12.255 scope global dynamic eth0`);
-    out.push('    RX: bytes 842918290 (842.9 MB)  TX: bytes 1294819280 (1.2 GB)');
-  } else if (cmd.startsWith('ip route')) {
-    out.push('default via 10.0.12.1 dev eth0 proto dhcp src 10.0.12.4 metric 100');
-    out.push('10.0.12.0/24 dev eth0 proto kernel scope link src 10.0.12.4');
-  } else if (cmd.startsWith('conntrack')) {
-    out.push(`cpu=0  found=4812 invalid=0 ignore=142 insert=4812 insert_failed=0 drop=0 early_drop=0 error=0 search_restart=0`);
-  } else if (cmd.startsWith('ping')) {
-    out.push('PING 10.0.12.1 (10.0.12.1) 56(84) bytes of data.');
-    out.push('64 bytes from 10.0.12.1: icmp_seq=1 ttl=64 time=0.182 ms');
-    out.push('64 bytes from 10.0.12.1: icmp_seq=2 ttl=64 time=0.174 ms');
-    out.push('--- 10.0.12.1 ping statistics --- 2 packets transmitted, 2 received, 0% packet loss');
-  } else if (cmd.startsWith('dig') || cmd.startsWith('nslookup')) {
-    out.push('; <<>> DiG 9.18.18-0ubuntu0.22.04.1-Ubuntu <<>> service.internal');
-    out.push(';; ANSWER SECTION:');
-    out.push('service.internal.    30  IN  A   10.0.12.4');
-    out.push(';; Query time: 1 msec');
-    out.push(';; SERVER: 127.0.0.53#53(127.0.0.53) (UDP)');
-  } else if (cmd.startsWith('curl')) {
-    out.push('HTTP/1.1 200 OK');
-    out.push('Content-Type: application/json');
-    out.push('Date: Mon, 30 Nov 2026 14:24:00 GMT');
-    out.push('{"status":"healthy","uptime_seconds":1209600,"version":"v2.3"}');
+    next.processes.filter((p) => p.port).forEach((p) => {
+      out.push(`tcp   LISTEN  0      4096   0.0.0.0:${String(p.port).padEnd(10)} ${p.name.split(' ')[0]}(pid=${p.pid})`);
+    });
   } else if (cmd.startsWith('lsof')) {
     out.push('COMMAND           PID  OPEN_FD / LIMIT');
     next.processes.forEach((p) => {
-      const warn = p.openFiles >= p.maxFiles ? '\x1b[31m (EXHAUSTED!)\x1b[0m' : '';
-      out.push(`${p.name.split(' ')[0].slice(0, 16).padEnd(16)} ${String(p.pid).padStart(5)}  ${p.openFiles} / ${p.maxFiles}${warn}`);
+      out.push(`${p.name.split(' ')[0].slice(0, 16).padEnd(16)} ${String(p.pid).padStart(5)}  ${p.openFiles} / ${p.maxFiles}`);
     });
-  }
-
-  // ==========================================
-  // KERNEL SYSCTL & LOGS
-  // ==========================================
-  else if (cmd.startsWith('sysctl -w')) {
+  } else if (cmd.startsWith('dig')) {
+    out.push('service.internal.    30  IN  A   10.0.12.4 (1ms)');
+  } else if (cmd.startsWith('sysctl -w')) {
     const pair = cmd.slice(9).trim().split('=');
     if (pair.length === 2) {
-      const k = pair[0].trim();
-      const v = pair[1].trim();
-      next.sysctl[k] = isNaN(Number(v)) ? v : Number(v);
-      out.push(`${k} = ${v}`);
-    } else {
-      out.push('Usage: sysctl -w <key>=<value>');
+      next.sysctl[pair[0].trim()] = pair[1].trim();
+      out.push(`${pair[0].trim()} = ${pair[1].trim()}`);
     }
   } else if (cmd.startsWith('sysctl')) {
-    Object.entries(next.sysctl).forEach(([k, v]) => {
-      out.push(`${k} = ${v}`);
-    });
+    Object.entries(next.sysctl).forEach(([k, v]) => out.push(`${k} = ${v}`));
   } else if (cmd.startsWith('journalctl')) {
-    next.logs.forEach((line) => out.push(line));
+    next.logs.forEach((l) => out.push(l));
   } else if (cmd.startsWith('dmesg')) {
-    next.dmesg.forEach((line) => out.push(line));
+    next.dmesg.forEach((l) => out.push(l));
   } else if (cmd.startsWith('systemctl status')) {
-    const healthy = next.activeFault === 'NONE';
-    const statusText = healthy
-      ? '\x1b[32mactive (running)\x1b[0m'
-      : `\x1b[31mdegraded (${next.activeFault})\x1b[0m`;
-    out.push(`● ${next.serviceName} - Managed Production Service`);
-    out.push(`     Loaded: loaded (/etc/systemd/system/${next.serviceName}; enabled)`);
-    out.push(`     Active: ${statusText} since Mon 2026-11-16 09:00:00 UTC`);
-    out.push(`   Main PID: 4821 (${app.name.split(' ')[0]})`);
-    out.push(`      Tasks: ${app.threads} (limit: 4915)`);
-    out.push(`     Memory: ${app.memMb}M`);
-    out.push(`        CPU: ${app.cpuPct}%`);
-  }
-
-  // ==========================================
-  // KUBERNETES & ARGOCD
-  // ==========================================
-  else if (cmd.startsWith('kubectl get pods') || cmd.startsWith('kubectl get po')) {
+    out.push(`● ${next.serviceName} (${next.nodeKind}) — Active: ${degraded ? `\x1b[31mdegraded (${next.activeFault})\x1b[0m` : '\x1b[32mactive (running)\x1b[0m'}`);
+  } else if (cmd.startsWith('kubectl get pods')) {
     out.push('NAME                     READY   STATUS             RESTARTS   IMAGE');
-    next.pods.forEach((p) => {
-      const color = p.status === 'Running' ? '\x1b[32m' : '\x1b[31m';
-      out.push(`${p.name.padEnd(24)} ${p.ready.padEnd(7)} ${color}${p.status.padEnd(18)}\x1b[0m ${String(p.restarts).padEnd(10)} ${p.image}`);
-    });
-  } else if (cmd.startsWith('kubectl top pods')) {
-    out.push('NAME                     CPU(cores)   MEMORY(bytes)');
-    next.pods.forEach((p) => {
-      out.push(`${p.name.padEnd(24)} ${p.cpu.padEnd(12)} ${p.mem}`);
-    });
+    next.pods.forEach((p) => out.push(`${p.name.padEnd(24)} ${p.ready.padEnd(7)} ${p.status.padEnd(18)} ${String(p.restarts).padEnd(10)} ${p.image}`));
   } else if (cmd.startsWith('kubectl describe pod')) {
     const bad = next.pods.find((p) => p.status !== 'Running') || next.pods[0];
-    out.push(`Name:   ${bad.name}`);
-    out.push(`Image:  ${bad.image}`);
-    out.push(`Status: ${bad.status} (Restarts: ${bad.restarts})`);
-    out.push(`Events: ${bad.status === 'Running' ? 'Normal  Started  Started container api' : `Warning BackOff  ${next.logs[next.logs.length - 1]}`}`);
+    out.push(`Pod: ${bad.name} | Image: ${bad.image} | Status: ${bad.status} | Restarts: ${bad.restarts}`);
   } else if (cmd.startsWith('kubectl logs')) {
-    next.logs.forEach((line) => out.push(line));
+    next.logs.forEach((l) => out.push(l));
   } else if (cmd.startsWith('kubectl rollout undo')) {
-    next.pods = createInitialOsState(next.hostname, next.serviceName).pods;
+    next.pods = createInitialOsState(next.hostname, next.serviceName, next.nodeKind).pods;
     next.argoHealth = 'Healthy';
-    out.push('\x1b[32mdeployment.apps/api-deploy rolled back to revision 12 (registry.local/api:v2.3).\x1b[0m');
+    out.push('\x1b[32mRolled back deployment to healthy revision v2.3.\x1b[0m');
   } else if (cmd.startsWith('argocd app list')) {
-    const syncColor = next.argoSync === 'Synced' ? '\x1b[32m' : '\x1b[31m';
-    const healthColor = next.argoHealth === 'Healthy' ? '\x1b[32m' : '\x1b[31m';
-    out.push('NAME           CLUSTER          NAMESPACE   STATUS      HEALTH');
-    out.push(`prod-api       in-cluster       production  ${syncColor}${next.argoSync.padEnd(11)}\x1b[0m ${healthColor}${next.argoHealth}\x1b[0m`);
+    out.push(`prod-api   Sync=${next.argoSync}   Health=${next.argoHealth}`);
   } else if (cmd.startsWith('argocd app diff')) {
-    if (next.argoSync === 'OutOfSync') {
-      out.push('===== apps/Deployment production/api-deploy =====');
-      out.push('\x1b[31m- replicas: 1  (live cluster drift)\x1b[0m');
-      out.push('\x1b[32m+ replicas: 3  (gitops-repo/prod/deployment.yaml)\x1b[0m');
-    } else {
-      out.push('No drift detected. Live cluster matches GitOps repository.');
-    }
+    out.push(next.argoSync === 'OutOfSync' ? '- replicas: 1\n+ replicas: 3' : 'No drift detected.');
   } else if (cmd.startsWith('argocd app sync')) {
-    next.pods = createInitialOsState(next.hostname, next.serviceName).pods;
+    next.pods = createInitialOsState(next.hostname, next.serviceName, next.nodeKind).pods;
     next.argoSync = 'Synced';
     next.argoHealth = 'Healthy';
-    out.push('\x1b[32mArgoCD reconciled prod-api with GitOps repo (3/3 pods Running, Synced & Healthy).\x1b[0m');
-  }
-
-  // ==========================================
-  // REMEDIATIONS & FIXES
-  // ==========================================
-  else if (cmd.startsWith('kill')) {
+    out.push('\x1b[32mArgoCD synced cluster with GitOps desired state.\x1b[0m');
+  } else if (cmd.startsWith('kill')) {
     const match = cmd.match(/\b(\d+)\b/g);
     const pid = match ? Number(match[match.length - 1]) : NaN;
     if (pid === 1) {
       out.push('\x1b[31mCannot kill PID 1 (systemd).\x1b[0m');
     } else if (next.processes.some((p) => p.pid === pid)) {
       next.processes = next.processes.filter((p) => p.pid !== pid);
-      out.push(`\x1b[32mSent SIGKILL to PID ${pid}. Process terminated.\x1b[0m`);
+      out.push(`\x1b[32mSent SIGKILL to PID ${pid}.\x1b[0m`);
     } else {
       out.push(`kill: (${isNaN(pid) ? '' : pid}) - No such process`);
     }
@@ -751,26 +565,24 @@ export function executeOsCommand(
     const targetFile = next.files.find((f) => cmd.includes(f.path));
     if (targetFile) {
       targetFile.sizeMb = 0;
-      out.push(`\x1b[32mTruncated ${targetFile.path} to 0 bytes. Disk space reclaimed.\x1b[0m`);
+      out.push(`\x1b[32mTruncated ${targetFile.path} to 0 bytes.\x1b[0m`);
     } else {
-      out.push('File not found. Run "du -sh /var/*" to see file paths.');
+      out.push('Specify a path from `du -sh /var/*` (e.g. truncate -s 0 /var/log/app.log).');
     }
   } else if (cmd.startsWith('ulimit')) {
     const match = cmd.match(/(\d+)/);
     const newLimit = match ? Number(match[1]) : 65535;
     next.processes = next.processes.map((p) =>
-      p.pid === 4821 ? { ...p, maxFiles: newLimit, openFiles: 164, threads: 32, cpuPct: 14.8 } : p
+      p.pid === 4821 ? { ...p, maxFiles: newLimit, openFiles: 164, cpuPct: 14.8 } : p
     );
-    next.sysctl['fs.file-nr'] = `164 0 ${newLimit}`;
-    out.push(`\x1b[32mUpdated LimitNOFILE=${newLimit} for ${next.serviceName}.\x1b[0m`);
+    out.push(`\x1b[32mSet open files limit to ${newLimit}.\x1b[0m`);
   } else if (cmd.startsWith('systemctl restart')) {
     next.processes = next.processes.map((p) =>
-      p.pid === 4821 ? { ...p, memMb: 840, threads: 32, cpuPct: 14.8, openFiles: 164, state: 'S' } : p
+      p.pid === 4821 ? { ...p, memMb: 840, cpuPct: 14.8, openFiles: 164, state: 'S' } : p
     );
-    next.logs.push(`INFO  ${next.serviceName}: restarted cleanly — all health checks passing`);
     out.push(`\x1b[32mRestarted ${next.serviceName}.\x1b[0m`);
   } else {
-    out.push(`bash: ${cmd.split(' ')[0]}: command not found (type 'help' for Senior SRE commands)`);
+    out.push(`bash: ${cmd.split(' ')[0]}: command not found (type 'help')`);
   }
 
   if (pipes.length > 0) {
@@ -781,7 +593,7 @@ export function executeOsCommand(
   if (next.activeFault !== 'NONE' && isFaultResolved(next)) {
     next.activeFault = 'NONE';
     justResolved = true;
-    out.push('\x1b[32m[SRE VERIFIED] Root cause mitigated! Host & kernel returned to baseline.\x1b[0m');
+    out.push('\x1b[32m[SRE VERIFIED] Root cause mitigated!\x1b[0m');
   }
 
   return { output: out, nextState: next, justResolved };

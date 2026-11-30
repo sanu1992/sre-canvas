@@ -22,6 +22,7 @@ import {
   Cpu,
   Database,
   FileText,
+  Flame,
   GitBranch,
   Globe,
   LineChart,
@@ -49,7 +50,7 @@ import {
   type NodeLiveMetrics,
 } from './engine/simEngine';
 import type { TelemetryPoint } from './engine/metricsStore';
-import { askOllama } from './engine/ollamaClient';
+import { queryLocalAi, type AiConfig } from './engine/ollamaClient';
 import { MicroTerminal } from './components/MicroTerminal';
 import { PythonLab } from './components/PythonLab';
 import { ObservabilityDashboard } from './components/ObservabilityDashboard';
@@ -117,7 +118,7 @@ function SreNode({ id, data }: { id: string; data: SreNodeData }) {
   const cat = getCategory(data.kind);
   const isCli = CLI_KINDS.has(data.kind);
   const m = data.metrics;
-  const stateCls = data.faulty
+  const stateCls = data.faulty || m?.disconnected
     ? 'critical-fault'
     : data.healthy
       ? 'healthy-node'
@@ -150,6 +151,11 @@ function SreNode({ id, data }: { id: string; data: SreNodeData }) {
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingRight: 16 }}>
         <CategoryIcon cat={cat} />
         <span style={{ fontWeight: 700, fontSize: 13 }}>{data.label}</span>
+        {m?.disconnected && (
+          <span style={{ fontSize: 9, fontWeight: 800, padding: '1px 5px', borderRadius: 4, background: '#ef4444', color: '#fff' }}>
+            WIRE CUT
+          </span>
+        )}
       </div>
       {data.sub && (
         <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>{data.sub}</div>
@@ -206,7 +212,7 @@ function SreNode({ id, data }: { id: string; data: SreNodeData }) {
       {isCli && (
         <div className="node-cli-pill">
           <Terminal size={9} style={{ verticalAlign: 'middle', marginRight: 3 }} />
-          Click for CLI
+          Playbook &amp; CLI
         </div>
       )}
       <Handle type="source" position={Position.Bottom} style={{ background: '#64748b' }} />
@@ -280,7 +286,9 @@ export default function App() {
   });
   const [activeTab, setActiveTab] = useState<'canvas' | 'obs' | 'python'>('canvas');
   const [ollamaModel, setOllamaModel] = useState<string>('qwen3-vl-16k');
+  const [aiMode, setAiMode] = useState<'critique' | 'interview' | 'rca'>('critique');
   const [scenarioId, setScenarioId] = useState<ScenarioId>('payment');
+  const [stressMultiplier, setStressMultiplier] = useState<number>(1);
   const [searchTerm, setSearchTerm] = useState('');
 
   const [nodes, setNodes, onNodesChange] = useNodesState(TOPOLOGIES.payment.nodes);
@@ -296,7 +304,7 @@ export default function App() {
   const [systemP99, setSystemP99] = useState(18);
   const [telemetryHistory, setTelemetryHistory] = useState<TelemetryPoint[]>([]);
   const [centralizedLogs, setCentralizedLogs] = useState<CentralizedLogEntry[]>([]);
-  const [showGlobalLogs, setShowGlobalLogs] = useState(false);
+  const [showGlobalLogs, setShowGlobalLogs] = useState(true);
 
   const [incident, setIncident] = useState<IncidentState>({
     active: false,
@@ -309,6 +317,117 @@ export default function App() {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('sre-canvas-theme', theme);
   }, [theme]);
+
+  const runSimStep = useCallback(
+    (currentNodes: Node[], currentEdges: typeof edges) => {
+      const activeFault = incident.active && !incident.resolved ? incident.scenario.rootCause : 'NONE';
+      const baseRps = TOPOLOGIES[scenarioId]?.defaultRps || 5000;
+
+      const sim = tickSimulation(
+        currentNodes,
+        currentEdges,
+        incident.faultyNodeId,
+        activeFault,
+        baseRps,
+        stressMultiplier
+      );
+
+      setSystemAvail(sim.systemAvailability);
+      setSystemP99(sim.systemP99);
+
+      const newLogs = generateCentralizedLogs(
+        currentNodes,
+        activeFault,
+        incident.faultyNodeId,
+        sim.nodeMetrics,
+        stressMultiplier
+      );
+      if (newLogs.length > 0) {
+        setCentralizedLogs((prev) => [...prev.slice(-300), ...newLogs]);
+      }
+
+      const now = new Date();
+      const timeLabel = now.toTimeString().split(' ')[0];
+      const allNodeMetrics = Object.values(sim.nodeMetrics);
+      const totalRps = allNodeMetrics.reduce((s, m) => s + m.rps, 0) || baseRps * stressMultiplier;
+      const avgErr = allNodeMetrics.length
+        ? allNodeMetrics.reduce((s, m) => s + m.errorRatePct, 0) / allNodeMetrics.length
+        : 0;
+      const rps5xx = Math.round((totalRps * avgErr) / 100);
+      const rps4xx = Math.round(totalRps * 0.02);
+      const rps2xx = Math.max(0, totalRps - rps5xx - rps4xx);
+      const dbNode = allNodeMetrics.find((m) => m.connPoolUsed !== undefined);
+      const cacheNode = allNodeMetrics.find((m) => m.cacheHitPct !== undefined);
+      const queueNode = allNodeMetrics.find((m) => m.queueLag !== undefined);
+      const indexerNode = allNodeMetrics.find((m) => m.logIngestMBps !== undefined);
+
+      const burnRate =
+        sim.systemAvailability < 90 ? 14.4 : sim.systemAvailability < 99.5 ? 3.6 : 0.08;
+
+      const newPoint: TelemetryPoint = {
+        timestamp: now.getTime(),
+        timeLabel,
+        totalRps,
+        rps2xx,
+        rps4xx,
+        rps5xx,
+        p50Ms: Math.round(sim.systemP99 * 0.4),
+        p90Ms: Math.round(sim.systemP99 * 0.75),
+        p99Ms: sim.systemP99,
+        avgCpu: Math.round(
+          allNodeMetrics.reduce((s, m) => s + m.cpuPct, 0) / (allNodeMetrics.length || 1)
+        ),
+        avgMem: Math.round(
+          allNodeMetrics.reduce((s, m) => s + m.memPct, 0) / (allNodeMetrics.length || 1)
+        ),
+        dbPoolUsedPct: dbNode?.connPoolUsed
+          ? Math.round((dbNode.connPoolUsed / (dbNode.connPoolMax || 100)) * 100)
+          : 24,
+        cacheHitPct: cacheNode?.cacheHitPct ?? 94.2,
+        kafkaLag: queueNode?.queueLag ?? 12,
+        logIngestMBps: indexerNode?.logIngestMBps ?? 180,
+        errorBudgetBurnRate: burnRate,
+      };
+
+      setTelemetryHistory((prev) => [...prev.slice(-39), newPoint]);
+
+      setNodes((nds) =>
+        nds.map((n) => ({
+          ...n,
+          data: {
+            ...n.data,
+            metrics: sim.nodeMetrics[n.id],
+          },
+        }))
+      );
+
+      setEdges((eds) =>
+        eds.map((e) => ({
+          ...e,
+          data: {
+            ...e.data,
+            metrics: sim.edgeMetrics[e.id],
+            faulty: (sim.edgeMetrics[e.id]?.errorRatePct ?? 0) > 5,
+          },
+        }))
+      );
+    },
+    [incident, scenarioId, stressMultiplier, setNodes, setEdges]
+  );
+
+  // Immediately recalculate when wires or stress level change
+  useEffect(() => {
+    runSimStep(nodes, edges);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [edges.length, stressMultiplier]);
+
+  // Periodic 1000ms simulation heartbeat
+  useEffect(() => {
+    const interval = setInterval(() => {
+      runSimStep(nodes, edges);
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [nodes, edges, runSimStep]);
 
   const deleteNodeById = useCallback(
     (id: string) => {
@@ -341,6 +460,7 @@ export default function App() {
 
   const loadScenarioTopology = (newScenarioId: ScenarioId) => {
     setScenarioId(newScenarioId);
+    setStressMultiplier(1);
     const topo = TOPOLOGIES[newScenarioId] || TOPOLOGIES.payment;
     setNodes(topo.nodes);
     setEdges(topo.edges);
@@ -354,84 +474,6 @@ export default function App() {
       faultyNodeId: null,
     });
   };
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      const activeFault = incident.active && !incident.resolved ? incident.scenario.rootCause : 'NONE';
-      const baseRps = TOPOLOGIES[scenarioId]?.defaultRps || 5000;
-
-      const sim = tickSimulation(nodes, edges, incident.faultyNodeId, activeFault, baseRps);
-
-      setSystemAvail(sim.systemAvailability);
-      setSystemP99(sim.systemP99);
-
-      // 1. Generate multi-service centralized log telemetry
-      const newLogs = generateCentralizedLogs(nodes, activeFault, incident.faultyNodeId);
-      if (newLogs.length > 0) {
-        setCentralizedLogs((prev) => [...prev.slice(-300), ...newLogs]);
-      }
-
-      // 2. Metrics & PromQL history
-      const now = new Date();
-      const timeLabel = now.toTimeString().split(' ')[0];
-      const allNodeMetrics = Object.values(sim.nodeMetrics);
-      const totalRps = allNodeMetrics.reduce((s, m) => s + m.rps, 0) || baseRps;
-      const avgErr = allNodeMetrics.length ? allNodeMetrics.reduce((s, m) => s + m.errorRatePct, 0) / allNodeMetrics.length : 0;
-      const rps5xx = Math.round((totalRps * avgErr) / 100);
-      const rps4xx = Math.round(totalRps * 0.02);
-      const rps2xx = Math.max(0, totalRps - rps5xx - rps4xx);
-      const dbNode = allNodeMetrics.find((m) => m.connPoolUsed !== undefined);
-      const cacheNode = allNodeMetrics.find((m) => m.cacheHitPct !== undefined);
-      const queueNode = allNodeMetrics.find((m) => m.queueLag !== undefined);
-      const indexerNode = allNodeMetrics.find((m) => m.logIngestMBps !== undefined);
-
-      const burnRate = incident.active && !incident.resolved ? (sim.systemAvailability < 90 ? 14.4 : 3.6) : 0.08;
-
-      const newPoint: TelemetryPoint = {
-        timestamp: now.getTime(),
-        timeLabel,
-        totalRps,
-        rps2xx,
-        rps4xx,
-        rps5xx,
-        p50Ms: Math.round(sim.systemP99 * 0.4),
-        p90Ms: Math.round(sim.systemP99 * 0.75),
-        p99Ms: sim.systemP99,
-        avgCpu: Math.round(allNodeMetrics.reduce((s, m) => s + m.cpuPct, 0) / (allNodeMetrics.length || 1)),
-        avgMem: Math.round(allNodeMetrics.reduce((s, m) => s + m.memPct, 0) / (allNodeMetrics.length || 1)),
-        dbPoolUsedPct: dbNode?.connPoolUsed ? Math.round((dbNode.connPoolUsed / (dbNode.connPoolMax || 100)) * 100) : 24,
-        cacheHitPct: cacheNode?.cacheHitPct ?? 94.2,
-        kafkaLag: queueNode?.queueLag ?? 12,
-        logIngestMBps: indexerNode?.logIngestMBps ?? 180,
-        errorBudgetBurnRate: burnRate,
-      };
-
-      setTelemetryHistory((prev) => [...prev.slice(-39), newPoint]);
-
-      setNodes((nds) =>
-        nds.map((n) => ({
-          ...n,
-          data: {
-            ...n.data,
-            metrics: sim.nodeMetrics[n.id],
-          },
-        }))
-      );
-
-      setEdges((eds) =>
-        eds.map((e) => ({
-          ...e,
-          data: {
-            ...e.data,
-            metrics: sim.edgeMetrics[e.id],
-            faulty: (sim.edgeMetrics[e.id]?.errorRatePct ?? 0) > 5,
-          },
-        }))
-      );
-    }, 1000);
-
-    return () => clearInterval(interval);
-  }, [nodes, edges, incident, scenarioId, setNodes, setEdges]);
 
   const onConnect = useCallback(
     (params: Connection) =>
@@ -465,32 +507,33 @@ export default function App() {
     setIssues(validateArchitecture(nodes, edges, apiCritical, scenarioId));
   };
 
-  const critiqueDesign = async () => {
+  const runAiFunction = async () => {
     setSelectedNode(null);
     setCritiquing(true);
-    setAiCritique(`Asking local Ollama (${ollamaModel}) to critique your ${SCENARIOS[scenarioId].name} architecture...`);
+    setAiCritique(`Running ${aiMode.toUpperCase()} via local Ollama (${ollamaModel})...`);
 
     const summary = {
       service: SCENARIOS[scenarioId].name,
+      stressMultiplier: `${stressMultiplier}x`,
+      activeIncident: incident.active && !incident.resolved ? incident.scenario.summary : 'None',
       apiCritical,
       liveP99Latency: `${systemP99}ms`,
       liveAvailability: `${systemAvail}%`,
       nodes: nodes.map((n) => ({ id: n.id, label: n.data.label, kind: n.data.kind, metrics: n.data.metrics })),
-      edges: edges.map((e) => `${e.source} -> ${e.target} (${(e.data?.metrics as { protocol?: string })?.protocol || 'TCP'})`),
+      edges: edges.map((e) => `${e.source} -> ${e.target}`),
     };
 
-    const prompt = `You are a Principal SRE / Distributed Systems interviewer at Google/Amazon.
-Critique this candidate's live architecture for "${summary.service}" (Critical Availability: ${apiCritical}).
-Live cluster metrics: p99 Latency=${summary.liveP99Latency}, System Availability=${summary.liveAvailability}.
-Give:
-1. Score out of 10
-2. Top 2 Single Points of Failure, Network Bottlenecks, or Data Consistency Risks
-3. One concrete architectural improvement (e.g. caching, queue partitioning, connection pooling)
+    const modeInstructions =
+      aiMode === 'interview'
+        ? 'Act as a Staff SRE interviewer. Ask 2 sharp, probing architectural & failure-mode questions tailored to this exact service and live metrics, without giving away the full answer.'
+        : aiMode === 'rca'
+          ? 'Act as an Incident Commander. Write a concise RCA summary: Impact, Likely Root Cause / Cascade, Immediate Mitigation Steps, and Long-Term Preventive Fix.'
+          : 'Act as a Principal SRE / Distributed Systems interviewer. Give: 1) Score out of 10, 2) Top 2 SPOFs or bottlenecks, 3) One concrete architectural improvement.';
 
-Architecture JSON:
-${JSON.stringify(summary, null, 2)}`;
+    const prompt = `${modeInstructions}\n\nContext JSON:\n${JSON.stringify(summary, null, 2)}`;
 
-    const reply = await askOllama(prompt, ollamaModel);
+    const aiCfg: AiConfig = { provider: 'ollama', model: ollamaModel };
+    const reply = await queryLocalAi(prompt, aiCfg);
     setAiCritique(reply);
     setCritiquing(false);
   };
@@ -564,7 +607,6 @@ ${JSON.stringify(summary, null, 2)}`;
         </div>
 
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-          {/* Live Cluster Health Telemetry */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 10px', background: 'var(--bg-input)', borderRadius: 7, border: '1px solid var(--border-subtle)', fontSize: 11, fontFamily: 'monospace' }}>
             <Activity size={13} color={systemAvail > 99 ? '#22c55e' : '#ef4444'} />
             <span>Avail: <strong style={{ color: systemAvail > 99 ? '#22c55e' : '#ef4444' }}>{systemAvail}%</strong></span>
@@ -572,7 +614,22 @@ ${JSON.stringify(summary, null, 2)}`;
             <span>p99: <strong style={{ color: systemP99 > 500 ? '#ef4444' : 'var(--text-primary)' }}>{systemP99}ms</strong></span>
           </div>
 
-          {/* Global Logs Toggle Button */}
+          {/* Traffic Stress Multiplier */}
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <Flame size={13} color={stressMultiplier > 1 ? '#f59e0b' : 'var(--text-muted)'} />
+            <select
+              className="topbar-select"
+              value={stressMultiplier}
+              onChange={(e) => setStressMultiplier(Number(e.target.value))}
+              title="Traffic Load / Stress Multiplier"
+            >
+              <option value={1}>Load: 1x</option>
+              <option value={3}>Load: 3x</option>
+              <option value={5}>Load: 5x</option>
+              <option value={10}>Load: 10x</option>
+            </select>
+          </div>
+
           <button
             className={`btn ${showGlobalLogs ? 'btn-primary' : 'btn-ghost'}`}
             onClick={() => setShowGlobalLogs((v) => !v)}
@@ -637,8 +694,18 @@ ${JSON.stringify(summary, null, 2)}`;
               <button className="btn btn-primary" onClick={runValidation}>
                 <Play size={13} /> Validate
               </button>
-              <button className="btn" disabled={critiquing} onClick={critiqueDesign}>
-                <Bot size={13} color="#3b82f6" /> AI
+              <select
+                className="topbar-select"
+                value={aiMode}
+                onChange={(e) => setAiMode(e.target.value as 'critique' | 'interview' | 'rca')}
+                title="AI Function Mode"
+              >
+                <option value="critique">AI: Critique</option>
+                <option value="interview">AI: Interview Q</option>
+                <option value="rca">AI: RCA Draft</option>
+              </select>
+              <button className="btn" disabled={critiquing} onClick={runAiFunction}>
+                <Bot size={13} color="#3b82f6" /> Ask AI
               </button>
               <button className="btn btn-danger" onClick={injectIncident}>
                 <ShieldAlert size={13} /> {SCENARIOS[scenarioId].severity}
@@ -773,9 +840,9 @@ ${JSON.stringify(summary, null, 2)}`;
               <div className="canvas-hint">
                 <span>Click wire ✕ to delete</span>
                 <span>•</span>
-                <span>Click ANY node for Linux Shell</span>
+                <span>Click ANY node for Playbook &amp; CLI</span>
                 <span>•</span>
-                <span>Click Global Logs in topbar</span>
+                <span>Use Load 5x/10x to stress test</span>
               </div>
             </div>
 
@@ -783,6 +850,7 @@ ${JSON.stringify(summary, null, 2)}`;
               <MicroTerminal
                 nodeId={selectedNode.id}
                 nodeLabel={String(selectedNode.data.label)}
+                nodeKind={String(selectedNode.data.kind)}
                 incident={incident}
                 onResolveIncident={resolveIncident}
                 onClose={() => setSelectedNode(null)}
@@ -800,7 +868,7 @@ ${JSON.stringify(summary, null, 2)}`;
             {aiCritique && !selectedNode && (
               <div className="drawer">
                 <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong><Bot size={15} style={{ verticalAlign: 'middle', marginRight: 6, color: '#3b82f6' }} />Staff SRE AI Critique</strong>
+                  <strong><Bot size={15} style={{ verticalAlign: 'middle', marginRight: 6, color: '#3b82f6' }} />Local AI ({aiMode.toUpperCase()})</strong>
                   <button className="btn" onClick={() => setAiCritique('')}>Close</button>
                 </div>
                 <div style={{ padding: 16, fontSize: 13, lineHeight: 1.65, whiteSpace: 'pre-wrap', color: 'var(--text-primary)' }}>

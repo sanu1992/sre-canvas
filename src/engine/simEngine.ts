@@ -6,6 +6,7 @@ export interface NodeLiveMetrics {
   errorRatePct: number;
   cpuPct: number;
   memPct: number;
+  disconnected?: boolean;
   connPoolUsed?: number;
   connPoolMax?: number;
   cacheHitPct?: number;
@@ -328,19 +329,34 @@ export const TOPOLOGIES: Record<string, ScenarioTopology> = {
 export function generateCentralizedLogs(
   nodes: Node[],
   activeFault: string,
-  faultyNodeId: string | null
+  faultyNodeId: string | null,
+  nodeMetrics?: Record<string, NodeLiveMetrics>,
+  stressMultiplier = 1
 ): CentralizedLogEntry[] {
   const logs: CentralizedLogEntry[] = [];
   const timestamp = new Date().toTimeString().split(' ')[0];
 
-  nodes.forEach((n) => {
+  nodes.forEach((n, idx) => {
     const isFaulty = n.id === faultyNodeId && activeFault !== 'NONE';
+    const isDisconnected = Boolean(nodeMetrics?.[n.id]?.disconnected);
     const label = String(n.data.label);
+
+    if (isDisconnected) {
+      logs.push({
+        id: `${n.id}-${Date.now()}-disc-${idx}`,
+        timestamp,
+        serviceId: n.id,
+        serviceLabel: label,
+        level: 'ERROR',
+        message: `TOPOLOGY WIRE REMOVED: ${label} has no active incoming/outgoing path — traffic dropped / isolated`,
+      });
+      return;
+    }
 
     if (isFaulty) {
       if (activeFault === 'GEO_HOTSPOT') {
         logs.push({
-          id: `${n.id}-${Date.now()}-1`,
+          id: `${n.id}-${Date.now()}-1-${idx}`,
           timestamp,
           serviceId: n.id,
           serviceLabel: label,
@@ -349,7 +365,7 @@ export function generateCentralizedLogs(
         });
       } else if (activeFault === 'LOG_BACKPRESSURE') {
         logs.push({
-          id: `${n.id}-${Date.now()}-2`,
+          id: `${n.id}-${Date.now()}-2-${idx}`,
           timestamp,
           serviceId: n.id,
           serviceLabel: label,
@@ -358,7 +374,7 @@ export function generateCentralizedLogs(
         });
       } else if (activeFault === 'DB_POOL') {
         logs.push({
-          id: `${n.id}-${Date.now()}-3`,
+          id: `${n.id}-${Date.now()}-3-${idx}`,
           timestamp,
           serviceId: n.id,
           serviceLabel: label,
@@ -367,7 +383,7 @@ export function generateCentralizedLogs(
         });
       } else if (activeFault === 'FD_EXHAUSTION') {
         logs.push({
-          id: `${n.id}-${Date.now()}-4`,
+          id: `${n.id}-${Date.now()}-4-${idx}`,
           timestamp,
           serviceId: n.id,
           serviceLabel: label,
@@ -376,7 +392,7 @@ export function generateCentralizedLogs(
         });
       } else {
         logs.push({
-          id: `${n.id}-${Date.now()}-5`,
+          id: `${n.id}-${Date.now()}-5-${idx}`,
           timestamp,
           serviceId: n.id,
           serviceLabel: label,
@@ -384,17 +400,24 @@ export function generateCentralizedLogs(
           message: `High latency detected: p99 exceeded 1500ms threshold`,
         });
       }
-    } else {
-      if (Math.random() < 0.25) {
-        logs.push({
-          id: `${n.id}-${Date.now()}`,
-          timestamp,
-          serviceId: n.id,
-          serviceLabel: label,
-          level: 'INFO',
-          message: `Processed batch successfully; 0 errors; health check 200 OK`,
-        });
-      }
+    } else if (stressMultiplier >= 5 && idx % 2 === 0) {
+      logs.push({
+        id: `${n.id}-${Date.now()}-stress-${idx}`,
+        timestamp,
+        serviceId: n.id,
+        serviceLabel: label,
+        level: 'WARN',
+        message: `High stress (${stressMultiplier}x traffic load): queue depth & p99 tail latency climbing`,
+      });
+    } else if (Math.random() < 0.25) {
+      logs.push({
+        id: `${n.id}-${Date.now()}-${idx}`,
+        timestamp,
+        serviceId: n.id,
+        serviceLabel: label,
+        level: 'INFO',
+        message: `Processed batch successfully (${stressMultiplier}x load); health check 200 OK`,
+      });
     }
   });
 
@@ -406,7 +429,8 @@ export function tickSimulation(
   edges: Edge[],
   faultyNodeId: string | null,
   activeFault: string,
-  baseRps: number
+  baseRps: number,
+  stressMultiplier = 1
 ): {
   nodeMetrics: Record<string, NodeLiveMetrics>;
   edgeMetrics: Record<string, EdgeLiveMetrics>;
@@ -416,22 +440,49 @@ export function tickSimulation(
   const nodeMetrics: Record<string, NodeLiveMetrics> = {};
   const edgeMetrics: Record<string, EdgeLiveMetrics> = {};
 
+  const connectedNodeIds = new Set<string>();
+  const outgoingCount = new Map<string, number>();
+  const incomingCount = new Map<string, number>();
+
+  for (const e of edges) {
+    connectedNodeIds.add(e.source);
+    connectedNodeIds.add(e.target);
+    outgoingCount.set(e.source, (outgoingCount.get(e.source) || 0) + 1);
+    incomingCount.set(e.target, (incomingCount.get(e.target) || 0) + 1);
+  }
+
   const isDegraded = Boolean(faultyNodeId && activeFault !== 'NONE');
   const jitter = (Math.random() - 0.5) * 0.08;
+  const stressFactor = Math.max(1, stressMultiplier);
+  const stressPenalty = stressFactor > 1 ? (stressFactor - 1) * 1.4 : 0;
 
   for (const n of nodes) {
     const isTarget = n.id === faultyNodeId && isDegraded;
-    let rps = Math.round(baseRps * (0.8 + Math.random() * 0.4));
-    let p99 = Math.round(14 + Math.random() * 12);
-    let errRate = Number((Math.random() * 0.05).toFixed(2));
-    let cpu = Math.round(28 + Math.random() * 18);
-    let mem = Math.round(42 + Math.random() * 12);
-    let connPoolUsed = 18;
+    const isOrphan = nodes.length > 1 && !connectedNodeIds.has(n.id);
+    const hasNoDownstream =
+      nodes.length > 1 &&
+      n.data.kind !== 'customer' &&
+      (outgoingCount.get(n.id) || 0) === 0;
+    const isDisconnected = isOrphan || hasNoDownstream;
+
+    let rps = isDisconnected ? 0 : Math.round(baseRps * stressFactor * (0.8 + Math.random() * 0.4));
+    let p99 = Math.round((14 + Math.random() * 12) * (1 + (stressFactor - 1) * 0.45));
+    let errRate = isDisconnected
+      ? 45.0
+      : Number(Math.min(95, Math.random() * 0.05 + stressPenalty).toFixed(2));
+    let cpu = Math.min(100, Math.round((28 + Math.random() * 18) * (1 + (stressFactor - 1) * 0.25)));
+    let mem = Math.min(100, Math.round((42 + Math.random() * 12) * (1 + (stressFactor - 1) * 0.12)));
+    let connPoolUsed = Math.min(100, Math.round(18 * stressFactor));
     const connPoolMax = 100;
-    let cacheHitPct = 94;
-    let queueLag = 12;
-    let logIngestMBps = Math.round(baseRps / 1200);
-    let bufferUsedPct = 14;
+    let cacheHitPct = Math.max(10, Number((94.8 - (stressFactor - 1) * 4).toFixed(1)));
+    let queueLag = Math.round(12 * stressFactor * stressFactor);
+    let logIngestMBps = Math.round((baseRps / 1200) * stressFactor);
+    let bufferUsedPct = Math.min(100, Math.round(14 * stressFactor));
+
+    if (isDisconnected) {
+      p99 = Math.max(p99, 1400);
+      cpu = Math.max(cpu, 72);
+    }
 
     if (activeFault === 'GEO_HOTSPOT' && isTarget) {
       p99 = 2950;
@@ -440,53 +491,53 @@ export function tickSimulation(
     }
 
     if (n.data.kind === 'log_shipper') {
-      bufferUsedPct = isTarget || activeFault === 'LOG_BACKPRESSURE' ? 98 : 18;
+      bufferUsedPct = isTarget || activeFault === 'LOG_BACKPRESSURE' ? 98 : bufferUsedPct;
       if (bufferUsedPct > 90) {
         p99 = 2400;
-        errRate = 38.5;
+        errRate = Math.max(errRate, 38.5);
         cpu = 88;
       }
     }
 
     if (n.data.kind === 'log_indexer') {
-      logIngestMBps = isTarget || activeFault === 'LOG_BACKPRESSURE' ? 12 : 280;
+      logIngestMBps = isTarget || activeFault === 'LOG_BACKPRESSURE' ? 12 : logIngestMBps;
       if (isTarget || activeFault === 'LOG_BACKPRESSURE') {
         p99 = 3900;
         cpu = 99;
-        errRate = 44.0;
+        errRate = Math.max(errRate, 44.0);
       }
     }
 
     if (n.data.kind === 'cache') {
-      cacheHitPct = isTarget ? 2.1 : 94.8;
+      cacheHitPct = isTarget ? 2.1 : cacheHitPct;
       if (isTarget) {
         p99 = 420;
-        errRate = 24.5;
+        errRate = Math.max(errRate, 24.5);
         mem = 98;
       }
     }
 
     if (n.data.kind === 'db') {
-      connPoolUsed = isTarget ? 98 : 24;
-      if (isTarget || activeFault === 'DB_POOL') {
-        p99 = 2850;
-        errRate = 42.0;
+      connPoolUsed = isTarget || stressFactor >= 5 ? 98 : connPoolUsed;
+      if (isTarget || activeFault === 'DB_POOL' || connPoolUsed >= 95) {
+        p99 = Math.max(p99, 2850);
+        errRate = Math.max(errRate, 42.0);
         cpu = 96;
         connPoolUsed = 99;
       }
     }
 
     if (n.data.kind === 'queue') {
-      queueLag = isTarget || activeFault === 'LOG_BACKPRESSURE' ? 184000 : 18;
+      queueLag = isTarget || activeFault === 'LOG_BACKPRESSURE' ? 184000 : queueLag;
       if (isTarget || activeFault === 'LOG_BACKPRESSURE') {
         p99 = 1450;
-        errRate = 22.0;
+        errRate = Math.max(errRate, 22.0);
       }
     }
 
     if (n.data.kind === 'dns' && isTarget) {
       p99 = 1600;
-      errRate = 38.0;
+      errRate = Math.max(errRate, 38.0);
     }
 
     if (n.data.kind === 'app' || n.data.kind === 'k8s_pod') {
@@ -494,13 +545,13 @@ export function tickSimulation(
         if (activeFault === 'CPU_RUNAWAY') {
           cpu = 99;
           p99 = 3800;
-          errRate = 34.0;
+          errRate = Math.max(errRate, 34.0);
         } else if (activeFault === 'MEM_LEAK') {
           mem = 97;
           p99 = 2400;
-          errRate = 28.5;
+          errRate = Math.max(errRate, 28.5);
         } else if (activeFault === 'FD_EXHAUSTION') {
-          errRate = 58.2;
+          errRate = Math.max(errRate, 58.2);
           p99 = 1950;
           cpu = 88;
         } else if (activeFault === 'CRASHLOOP' || activeFault === 'IMAGE_PULL') {
@@ -523,6 +574,7 @@ export function tickSimulation(
       errorRatePct: errRate,
       cpuPct: cpu,
       memPct: mem,
+      disconnected: isDisconnected,
       connPoolUsed,
       connPoolMax,
       cacheHitPct,
@@ -535,7 +587,7 @@ export function tickSimulation(
   for (const e of edges) {
     const srcMetrics = nodeMetrics[e.source];
     const tgtMetrics = nodeMetrics[e.target];
-    const flowRps = srcMetrics ? Math.round(srcMetrics.rps * (0.95 + jitter)) : baseRps;
+    const flowRps = srcMetrics ? Math.round(srcMetrics.rps * (0.95 + jitter)) : baseRps * stressFactor;
     const latency = tgtMetrics ? tgtMetrics.p99LatencyMs : 12;
     const err = tgtMetrics ? tgtMetrics.errorRatePct : 0.01;
 
@@ -581,14 +633,18 @@ export function tickSimulation(
   }
 
   const allNodes = Object.values(nodeMetrics);
+  const anyDisconnected = allNodes.some((m) => m.disconnected);
   const avgErr = allNodes.length ? allNodes.reduce((s, m) => s + m.errorRatePct, 0) / allNodes.length : 0;
   const maxP99 = allNodes.length ? Math.max(...allNodes.map((m) => m.p99LatencyMs)) : 14;
-  const systemAvailability = Number(Math.max(40, 100 - avgErr * 2.2).toFixed(2));
+  const hasRealStressOrFault = isDegraded || anyDisconnected || stressFactor > 1;
+  const systemAvailability = hasRealStressOrFault
+    ? Number(Math.max(40, 100 - avgErr * 2.2).toFixed(2))
+    : 99.98;
 
   return {
     nodeMetrics,
     edgeMetrics,
-    systemAvailability: isDegraded ? systemAvailability : 99.98,
-    systemP99: isDegraded ? maxP99 : 18,
+    systemAvailability,
+    systemP99: hasRealStressOrFault ? maxP99 : 18,
   };
 }
